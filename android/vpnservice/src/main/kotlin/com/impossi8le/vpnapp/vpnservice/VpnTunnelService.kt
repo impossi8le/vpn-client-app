@@ -4,7 +4,11 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import com.impossi8le.vpnapp.vpnengine.EngineCounters
@@ -14,10 +18,15 @@ import com.impossi8le.vpnapp.domain.diagnostics.LogBuffer
 import com.impossi8le.vpnapp.domain.tunnel.StallRecovery
 import com.impossi8le.vpnapp.domain.tunnel.StallRecoveryPolicy
 import com.impossi8le.vpnapp.domain.tunnel.StallRecoveryState
+import com.impossi8le.vpnapp.domain.tunnel.TransportAction
+import com.impossi8le.vpnapp.domain.tunnel.TransportRecoveryPolicy
+import com.impossi8le.vpnapp.domain.tunnel.TransportRecoveryState
 import com.impossi8le.vpnapp.domain.tunnel.TunnelCounters
 import com.impossi8le.vpnapp.domain.tunnel.TunnelStallDetection
 import com.impossi8le.vpnapp.domain.tunnel.parseBypassCidr
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +35,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Системное состояние сервиса, передаваемое наружу по широковещанию.
@@ -112,20 +122,22 @@ class VpnTunnelService : VpnService() {
      *
      * Отдельный флаг, а не `connectJob?.isActive`: корутина `start()` блокируется
      * на ВСЁ время жизни соединения, поэтому её `isActive` значит «туннель ещё не
-     * кончился», а не «идёт подъём». С прежней проверкой перезапуск по смене сети
-     * не срабатывал никогда, и после Wi-Fi → мобильная связь туннель висел на
-     * сокете мёртвой сети.
+     * кончился», а не «идёт подъём». По этому флагу сетевое событие не трогает
+     * сессию, пока ядро само устанавливает соединение.
      */
     @Volatile
     private var establishing = false
 
-    /** Когда объявлено `ESTABLISHED`: нужен грейс для сетевых событий. */
+    /**
+     * Номер попытки подключения.
+     *
+     * Старая корутина `start()` может вернуться уже после того, как поднята
+     * новая. Без номера её `finally` снял бы `establishing` у ЧУЖОЙ попытки, а
+     * проверка отмены увидела бы `connectCancelled = false` новой и подняла
+     * туннель после «Отключить».
+     */
     @Volatile
-    private var establishedAtMillis = 0L
-
-    /** Когда мы последний раз перезапускались из-за смены сети. */
-    @Volatile
-    private var lastNetworkRestartAt = 0L
+    private var connectGeneration = 0
 
     /**
      * Счётчик попыток сторожа залипания, переживающий перезапуски.
@@ -216,45 +228,233 @@ class VpnTunnelService : VpnService() {
      * система держит ссылку на сервис после его смерти, и это утечка.
      */
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onLost(network: Network) = onNetworkChanged()
+        override fun onLost(network: Network) = notifyNetworkChanged()
 
-        override fun onAvailable(network: Network) = onNetworkChanged()
+        override fun onAvailable(network: Network) = notifyNetworkChanged()
     }
 
     /**
-     * Сеть поменялась: прежний сокет туннеля больше некуда писать.
+     * Физические сети под туннелем — отдельно от сети по умолчанию.
      *
-     * Слушаем ОБА события — `onLost` старой сети и `onAvailable` новой. Ждать
-     * только `onLost` нельзя: при переключении Wi-Fi → мобильная связь ядро
-     * успевает заметить обрыв первым, его состояние становится `LOST`, и прежняя
-     * проверка «только из ESTABLISHED» пропускала переезд вовсе. Туннель
-     * оставался на сокете мёртвой сети, и экран застывал до сторожа залипания —
-     * те самые минуты, за которые человек решает, что приложение зависло.
+     * Пока VPN поднят, сеть по умолчанию — наша же, поэтому
+     * `registerDefaultNetworkCallback` о переезде Wi-Fi → LTE может не сообщить
+     * вовсе. Здесь слушается запрос с `INTERNET` без VPN: его колбэки приходят
+     * на каждую физическую сеть, и по ним видно, что транспорту пора
+     * переподключиться.
      *
-     * **Почему не любая смена сети.** Первая версия перезапускала на любой
-     * потере — и сломала подключение: система снимает прежнюю сеть в момент,
-     * когда наш же туннель становится сетью по умолчанию, то есть прямо во время
-     * подъёма. Цикл «перезапуск → снятие сети → перезапуск» не давал подняться
-     * (v155: 38 отказов за день против 7-8 успешных на v153). Поэтому:
-     *  - пока идёт подъём ([establishing]) — не трогаем, смену обработает ядро;
-     *  - сразу после `ESTABLISHED` ([establishedAtMillis]) — грейс: прежнюю сеть
-     *    система снимает именно из-за нашего туннеля;
-     *  - не чаще [NETWORK_RESTART_MIN_INTERVAL] — иначе пара `onLost` +
-     *    `onAvailable` дала бы два перезапуска на один переезд.
+     * Множество и счётчик трогаются только в колбэках на главном Looper; счётчик
+     * читают IO-корутины, поэтому он `@Volatile`.
      */
-    private fun onNetworkChanged() {
-        notifyNetworkChanged()
+    private val physicalNetworks = mutableSetOf<Network>()
 
-        if (stopped || session == null || establishing) return
-        // `RECOVERING` — наш собственный перезапуск: второй раз не начинаем.
-        if (lastState != SystemState.ESTABLISHED && lastState != SystemState.LOST) return
+    @Volatile
+    private var physicalNetworkCount = 0
 
-        val now = SystemClock.elapsedRealtime()
-        if (now - establishedAtMillis < NETWORK_SETTLE_MILLIS) return
-        if (now - lastNetworkRestartAt < NETWORK_RESTART_MIN_INTERVAL) return
+    /** Состояние правила [TransportRecoveryPolicy]; меняется под [transportLock]. */
+    private var transportRecovery = TransportRecoveryState.Initial
 
-        lastNetworkRestartAt = now
-        restartTunnel()
+    private val transportLock = Any()
+
+    /** Отложенная пауза «сети нет»: отменяется, когда сеть возвращается. */
+    private var networkPauseJob: Job? = null
+
+    /**
+     * Когда в последний раз видели жалобу ядра на мёртвый сокет.
+     *
+     * Сигнал приходит из JNI-потока, то есть с ТОГО ЖЕ потока, где выполняется
+     * `connect()`. Звать `reconnect()` оттуда нельзя: ядро принимает команды
+     * только «из чужого потока», и вызов молча ничего не сделал бы. Поэтому
+     * сначала дешёвая защёлка (чтобы тысячи строк не породили тысячи корутин),
+     * а сама команда уходит в IO-корутину.
+     */
+    private val deadSocketSignal = AtomicLong(0L)
+
+    /**
+     * Сколько раз ядро не смогло защитить транспортный сокет в текущей сессии.
+     *
+     * `VpnService.protect()` — локальный отказ, а не проблема сервера. Ядро в
+     * ответ на него перезапускает транспорт каждые две секунды; в отчёте 22.11
+     * таких кругов было 268 подряд. Бесконечный цикл жжёт батарею и ничего не
+     * лечит, поэтому после [MAX_SOCKET_PROTECT_FAILURES] сервис честно
+     * останавливается и оставляет причину на экране.
+     */
+    private val socketProtectFailures = AtomicInteger(0)
+
+    private val transportNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (isVpn(network)) return
+            physicalNetworks.add(network)
+            physicalNetworkCount = physicalNetworks.size
+            onTransportNetworkAvailable()
+        }
+
+        override fun onLost(network: Network) {
+            if (!physicalNetworks.remove(network)) return
+            physicalNetworkCount = physicalNetworks.size
+            if (physicalNetworkCount == 0) onTransportNetworkLost() else onTransportNetworkMoved()
+        }
+    }
+
+    private fun isVpn(network: Network): Boolean =
+        connectivity.getNetworkCapabilities(network)
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+
+    /**
+     * Физическая сеть появилась (в том числе после полного отсутствия).
+     *
+     * Если сессия была приостановлена, её нужно РАЗБУДИТЬ: `resume()` сам
+     * пересоздаст транспорт. Иначе просим `reconnect`, который сохраняет TUN.
+     */
+    private fun onTransportNetworkAvailable() {
+        networkPauseJob?.cancel()
+        networkPauseJob = null
+
+        val active = session ?: return
+        if (lastState != SystemState.ESTABLISHED &&
+            lastState != SystemState.LOST &&
+            lastState != SystemState.RECOVERING
+        ) return
+
+        val outcome = synchronized(transportLock) {
+            TransportRecoveryPolicy
+                .onNetworkAvailable(transportRecovery, SystemClock.elapsedRealtime())
+                .also { transportRecovery = it.state }
+        }
+        applyTransport(outcome.action, active, "сеть появилась")
+    }
+
+    /** Одна физическая сеть уступила другой: транспорт точно надо пересоздать. */
+    private fun onTransportNetworkMoved() {
+        networkPauseJob?.cancel()
+        networkPauseJob = null
+
+        val active = session ?: return
+        if (lastState != SystemState.ESTABLISHED &&
+            lastState != SystemState.LOST &&
+            lastState != SystemState.RECOVERING
+        ) return
+
+        val outcome = synchronized(transportLock) {
+            TransportRecoveryPolicy
+                .onNetworkMoved(transportRecovery, SystemClock.elapsedRealtime())
+                .also { transportRecovery = it.state }
+        }
+        applyTransport(outcome.action, active, "сеть сменилась")
+    }
+
+    /**
+     * Физических сетей не осталось.
+     *
+     * Сразу не рвём: короткий переезд — норма, а `pause()` стоит одного
+     * `resume()`. Ждём [TransportRecoveryPolicy.PAUSE_AFTER_NETWORK_LOST_MILLIS];
+     * если сеть вернётся, отложенная задача отменяется.
+     */
+    private fun onTransportNetworkLost() {
+        val active = session ?: return
+        // Во время подъёма сети может не быть по определению: пауза здесь
+        // помешала бы ядру самому сообщить об ошибке.
+        if (lastState != SystemState.ESTABLISHED &&
+            lastState != SystemState.LOST &&
+            lastState != SystemState.RECOVERING
+        ) return
+        synchronized(transportLock) {
+            transportRecovery = TransportRecoveryPolicy
+                .onNetworkLost(transportRecovery, SystemClock.elapsedRealtime())
+                .state
+        }
+
+        networkPauseJob?.cancel()
+        networkPauseJob = scope.launch {
+            delay(TransportRecoveryPolicy.PAUSE_AFTER_NETWORK_LOST_MILLIS)
+            if (physicalNetworkCount > 0 || session !== active || stopped) return@launch
+
+            val outcome = synchronized(transportLock) {
+                TransportRecoveryPolicy
+                    .onTick(transportRecovery, SystemClock.elapsedRealtime(), hasNetwork = false)
+                    .also { transportRecovery = it.state }
+            }
+            applyTransport(outcome.action, active, "сеть пропала")
+        }
+    }
+
+    /**
+     * Ядро пишет в сокет сети, которой уже нет.
+     *
+     * Запасной путь к тому же `reconnect`: колбэк ConnectivityManager обычно
+     * приходит раньше, но при активном VPN сеть по умолчанию — наша же, и
+     * событие «сменилась сеть» может не сработать (issue #66). Дебаунс живёт в
+     * [TransportRecoveryPolicy], поэтому сотни одинаковых строк не превращаются
+     * в сотни переподключений.
+     */
+    private fun onEngineWroteToDeadSocket() {
+        if (physicalNetworkCount == 0) return
+        val active = session ?: return
+        if (lastState != SystemState.ESTABLISHED &&
+            lastState != SystemState.LOST &&
+            lastState != SystemState.RECOVERING
+        ) return
+
+        val outcome = synchronized(transportLock) {
+            TransportRecoveryPolicy
+                .onDeadSocket(transportRecovery, SystemClock.elapsedRealtime())
+                .also { transportRecovery = it.state }
+        }
+        applyTransport(outcome.action, active, "ядро пишет в мёртвый сокет")
+    }
+
+    /**
+     * Выполнить решение правила.
+     *
+     * Проверка `session !== active` обязательна: пока правило считало, сервис
+     * мог остановиться или поднять новую сессию, и трогать чужую нельзя.
+     */
+    private fun applyTransport(action: TransportAction, active: OpenVpn3Session, reason: String) {
+        if (stopped || session !== active) return
+        if (action != TransportAction.None &&
+            lastState != SystemState.ESTABLISHED &&
+            lastState != SystemState.LOST &&
+            lastState != SystemState.RECOVERING
+        ) return
+
+        when (action) {
+            TransportAction.None -> Unit
+
+            TransportAction.Reconnect -> {
+                // Подъём уже идёт: `reconnect` сбросил бы рукопожатие, которое
+                // и так использует новую сеть.
+                if (lastState != SystemState.ESTABLISHED &&
+                    lastState != SystemState.LOST &&
+                    lastState != SystemState.RECOVERING
+                ) return
+
+                // Счётчики во время переподключения обнуляются, и старый
+                // сторож принял бы это за залипание и перезапустил бы туннель.
+                stopStallWatcher()
+                logBuffer.add("Смена сети ($reason): переподключаем транспорт без разбора TUN")
+                if (lastState != SystemState.RECOVERING) notifyState(SystemState.RECOVERING)
+                if (!active.reconnect(RECONNECT_AFTER_SECONDS)) {
+                    logBuffer.add("Ядро не приняло reconnect — туннель оставлен сторожу")
+                }
+            }
+
+            TransportAction.Resume -> {
+                stopStallWatcher()
+                logBuffer.add("Сеть вернулась: возобновляем приостановленную сессию")
+                if (active.resume() && lastState != SystemState.RECOVERING) {
+                    notifyState(SystemState.RECOVERING)
+                }
+            }
+
+            TransportAction.Pause -> {
+                // Пока сессия на паузе, счётчиков нет — сторож только зря
+                // перезапустил бы туннель, которого сейчас нет.
+                stopStallWatcher()
+                if (active.pause("нет сети")) {
+                    logBuffer.add("Сети нет: сессия приостановлена, TUN сохранён")
+                    if (lastState != SystemState.RECOVERING) notifyState(SystemState.RECOVERING)
+                }
+            }
+        }
     }
 
     override fun onCreate() {
@@ -266,6 +466,23 @@ class VpnTunnelService : VpnService() {
             ?: error("ConnectivityManager недоступен")
         // registerDefaultNetworkCallback доступен с API 24, наш minSdk 26 — можно.
         connectivity.registerDefaultNetworkCallback(networkCallback)
+
+        // Отдельный запрос на физические сети: пока туннель поднят, сеть по
+        // умолчанию — наша, и переезд Wi-Fi → LTE по ней не виден (см. поле
+        // [physicalNetworks]). Ошибку регистрации не превращаем в падение:
+        // без неё остаются колбэк по умолчанию и запасной путь из журнала ядра.
+        runCatching {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivity.registerNetworkCallback(
+                request,
+                transportNetworkCallback,
+                Handler(Looper.getMainLooper()),
+            )
+        }.onFailure {
+            logBuffer.add("Не удалось следить за физическими сетями: ${it.message}")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -306,11 +523,19 @@ class VpnTunnelService : VpnService() {
 
         stopped = false
         // Подъём идёт: смена сети в эти секунды — часть установления туннеля,
-        // а не повод перезапускать (см. `onNetworkChanged`).
+        // а не повод пересоздавать транспорт (см. `applyTransport`).
         establishing = true
+        val generation = ++connectGeneration
+        connectCancelled = false
+        socketProtectFailures.set(0)
         // Свежее пользовательское подключение начинает счёт попыток заново;
         // наш собственный перезапуск — продолжает прежний (см. `restart`).
-        if (!restart) stallRecovery = StallRecoveryState.Initial
+        if (!restart) {
+            stallRecovery = StallRecoveryState.Initial
+            synchronized(transportLock) {
+                transportRecovery = TransportRecoveryState.Initial
+            }
+        }
         // Новая попытка начинается с чистого листа: прошлая причина не должна
         // висеть над свежим подключением.
         lastFailureReason = null
@@ -337,13 +562,15 @@ class VpnTunnelService : VpnService() {
         )
 
         notifyState(SystemState.CONNECTING)
-        connectCancelled = false
         connectJob = scope.launch {
             // Файл читается здесь, на IO, и уже ПОСЛЕ старта: `start()` ядра
             // блокирующий, поэтому и чтение, и запуск живут в одной корутине.
             // Отказ честный — сервис сообщает FAILED, а не делает вид, что
             // туннель поднимается.
             val profileText = runCatching { File(profilePath).readText() }.getOrNull()
+            // Пока читали файл, могла начаться новая попытка: старая не имеет
+            // права ни сообщать FAILED, ни гасить флаг чужого подъёма.
+            if (connectGeneration != generation) return@launch
             if (profileText.isNullOrBlank()) {
                 establishing = false
                 notifyState(SystemState.FAILED)
@@ -399,13 +626,43 @@ class VpnTunnelService : VpnService() {
                         if (lastState != SystemState.ESTABLISHED) notifyState(lastState)
                     }
                 }
+                // Ядро не смогло защитить сокет. Это локальный отказ (нет
+                // согласия/интерфейса), и ядро будет повторять его каждые 2 с.
+                // После разумного предела прекращаем цикл и говорим причину.
+                if (line.contains("socket_protect error", ignoreCase = true) &&
+                    session === newSession
+                ) {
+                    val failures = socketProtectFailures.incrementAndGet()
+                    if (failures == MAX_SOCKET_PROTECT_FAILURES) {
+                        logBuffer.add(
+                            "Прекращаем попытки: система не даёт защитить сокет " +
+                                "($failures отказов подряд)",
+                        )
+                        scope.launch { stopTunnel() }
+                    }
+                }
+                // Ядро пишет в мёртвый сокет — запасной сигнал к переподключению.
+                // Колбэк ConnectivityManager обычно приходит раньше, но при
+                // активном VPN сеть по умолчанию наша, и переезд может не дать
+                // события (issue #66). Частоту ограничивает TransportRecoveryPolicy.
+                if (line.contains("Network is unreachable", ignoreCase = true)) {
+                    val now = SystemClock.elapsedRealtime()
+                    val previous = deadSocketSignal.get()
+                    if (now - previous >= TransportRecoveryPolicy.RECONNECT_DEBOUNCE_MILLIS &&
+                        deadSocketSignal.compareAndSet(previous, now)
+                    ) {
+                        // Команду ядру даём из IO-корутины, а не из JNI-потока:
+                        // см. комментарий у [deadSocketSignal].
+                        scope.launch { onEngineWroteToDeadSocket() }
+                    }
+                }
                 if (BuildConfig.DEBUG) android.util.Log.d(TAG, line)
             }
 
             // Перепроверяем отмену ПЕРЕД подъёмом: отмена могла прийти между
             // чтением и этой строкой, где нет точек приостановки.
-            if (connectCancelled) {
-                establishing = false
+            if (connectCancelled || connectGeneration != generation) {
+                if (connectGeneration == generation) establishing = false
                 return@launch
             }
             session = newSession
@@ -415,7 +672,9 @@ class VpnTunnelService : VpnService() {
             try {
                 newSession.start(profileText)
             } finally {
-                establishing = false
+                // Только своя попытка: иначе запоздавший `connect()` снял бы
+                // `establishing` у той, что уже поднимается.
+                if (connectGeneration == generation) establishing = false
             }
         }
     }
@@ -424,8 +683,9 @@ class VpnTunnelService : VpnService() {
         // Наблюдение за залипанием не должно пережить туннель: опрашивать
         // счётчики нечего, а отложенный перезапуск поднял бы соединение после
         // того, как пользователь его отключил.
-        stallWatcher?.cancel()
-        stallWatcher = null
+        stopStallWatcher()
+        networkPauseJob?.cancel()
+        networkPauseJob = null
 
         // Запоминаем ДО обнуления: иначе проверка «было что останавливать»
         // всегда ложна.
@@ -435,6 +695,9 @@ class VpnTunnelService : VpnService() {
         // карточка уже остановленного туннеля.
         stopped = true
         establishing = false
+        // Старая корутина, вернувшись из `connect()`, больше не «своя»: её
+        // `finally` не должен трогать флаги следующей попытки.
+        connectGeneration++
         // Обходов после остановки нет: счётчик обязан обнулиться вместе со
         // всем остальным, иначе экран при следующем подключении подхватил бы
         // число от прошлого туннеля и заявил об обходе, которого нет.
@@ -447,6 +710,9 @@ class VpnTunnelService : VpnService() {
         connectJob = null
         session?.stop()
         session = null
+        // Хвост про последнюю серию повторов: без него «… повторено N раз» за
+        // последнюю строку теряется, и отчёт обрывается на полуслове.
+        repeatCollapser.flush()?.let(logBuffer::add)
         // IDLE сообщаем только если было что останавливать: иначе onDestroy
         // после честного FAILED прислал бы IDLE и стёр бы причину отказа.
         if (wasActive) notifyState(SystemState.IDLE)
@@ -485,8 +751,9 @@ class VpnTunnelService : VpnService() {
      *
      * `Connected` даёт ESTABLISHED, а не зелёное: поднятый интерфейс не
      * доказывает, что трафик идёт через него, и решать это будет `ProtectionGate`.
-     * `Disconnected`/`Reconnecting` — это LOST: связь с сервером потеряна,
-     * прежний замер больше не описывает действительность.
+     * `Disconnected` — это LOST: связь с сервером потеряна, прежний замер больше
+     * не описывает действительность. `Reconnecting` — RECOVERING: ядро уже
+     * работает над возвратом, и «отключено» здесь было бы ложью.
      */
     private fun onEngineState(source: OpenVpn3Session, state: EngineState) {
         // После остановки события ядра — эхо, а не новость. `connect()` к тому же
@@ -494,21 +761,76 @@ class VpnTunnelService : VpnService() {
         // «Отключить» перекрашивался в «не удалось подключиться», и кнопка
         // выглядела неработающей.
         if (stopped) return
-        // Любой исход, кроме `Connecting`, заканчивает подъём.
-        if (state != EngineState.Connecting) establishing = false
+        // Подъём заканчивает не любое событие: некритичный сбой ядро переживает
+        // само, и снимать `establishing` из-за него значило бы разрешить
+        // сетевому колбэку дёргать сессию посреди рукопожатия.
+        if (state != EngineState.Connecting &&
+            !(state is EngineState.Failed && !state.fatal)
+        ) {
+            establishing = false
+        }
         when (state) {
-            EngineState.Connecting -> notifyState(SystemState.CONNECTING)
+            // Во время нашего переподключения не сбрасываем экран в
+            // «Подключение…»: человек уже видел «Подключено», и ему важно
+            // понимать, что это восстановление после перебоя, а не первый вход.
+            EngineState.Connecting -> notifyState(
+                if (lastState == SystemState.RECOVERING) {
+                    SystemState.RECOVERING
+                } else {
+                    SystemState.CONNECTING
+                },
+            )
             EngineState.Connected -> {
-                establishedAtMillis = SystemClock.elapsedRealtime()
+                // Транспорт снова живой: снимаем паузу и ожидание сети, иначе
+                // следующая смена сети не переподключит сессию (issue #58).
+                synchronized(transportLock) {
+                    transportRecovery = transportRecovery.copy(
+                        paused = false,
+                        lostAtMillis = null,
+                    )
+                }
                 notifyState(SystemState.ESTABLISHED)
                 // Наблюдение стартует только на установленном соединении: до
                 // него счётчиков ещё нет, а после него залипание как раз и
                 // случается — когда приложение свёрнуто и никто не смотрит.
                 startStallWatcher()
             }
-            EngineState.Reconnecting, EngineState.Disconnected -> notifyState(SystemState.LOST)
-            is EngineState.Failed -> notifyState(SystemState.FAILED)
-            EngineState.Idle -> notifyState(SystemState.IDLE)
+            // `Reconnecting` — не «соединения нет»: ядро уже пересоздаёт
+            // транспорт, обычно по нашей же команде. RECOVERING честно говорит
+            // и о перебое, и о том, что работа идёт.
+            EngineState.Reconnecting -> notifyState(SystemState.RECOVERING)
+            EngineState.Disconnected -> {
+                stopStallWatcher()
+                notifyState(SystemState.LOST)
+            }
+            is EngineState.Failed -> {
+                if (state.fatal) {
+                    stopStallWatcher()
+                    notifyState(SystemState.FAILED)
+                } else {
+                    // Ядро жалуется на один `remote`, но продолжает обход и
+                    // может подняться со следующего. Показывать «не удалось»
+                    // здесь — та самая преждевременная капитуляция: человек
+                    // видит отказ, хотя через пару секунд туннель поднимется.
+                    logBuffer.add(
+                        "Ядро сообщило о сбое, но продолжает: ${state.reason}",
+                    )
+                    notifyState(
+                        if (lastState == SystemState.ESTABLISHED ||
+                            lastState == SystemState.RECOVERING ||
+                            lastState == SystemState.LOST
+                        ) {
+                            SystemState.RECOVERING
+                        } else {
+                            SystemState.CONNECTING
+                        },
+                    )
+                }
+            }
+            EngineState.Idle -> {
+                stopStallWatcher()
+                notifyState(SystemState.IDLE)
+            }
         }
 
         // Сессия завершилась без нового CONNECT: обнуляем ссылку, иначе мёртвая
@@ -516,7 +838,7 @@ class VpnTunnelService : VpnService() {
         // `session != null` в [startTunnel] будет истинной вечно.
         // Сверяем ИМЕННО эту сессию: если пользователь уже начал новый CONNECT,
         // в поле лежит другая, и трогать её нельзя.
-        if (state is EngineState.Failed ||
+        if ((state is EngineState.Failed && state.fatal) ||
             state == EngineState.Disconnected ||
             state == EngineState.Idle
         ) {
@@ -532,7 +854,7 @@ class VpnTunnelService : VpnService() {
      * нельзя было бы проверить иначе как на телефоне с настоящим залипанием.
      */
     private fun startStallWatcher() {
-        stallWatcher?.cancel()
+        stopStallWatcher()
         stallWatcher = scope.launch {
             // Счётчик живёт в сервисе: цикл пересоздаётся на каждый `Connected`,
             // и локальная копия обнулялась бы ровно там, где пора сдаваться.
@@ -598,6 +920,12 @@ class VpnTunnelService : VpnService() {
         }
     }
 
+    /** Остановить наблюдение за залипанием, если оно идёт. */
+    private fun stopStallWatcher() {
+        stallWatcher?.cancel()
+        stallWatcher = null
+    }
+
     /**
      * Перезапустить соединение на том же профиле.
      *
@@ -607,13 +935,23 @@ class VpnTunnelService : VpnService() {
     private fun restartTunnel() {
         val profile = lastProfilePath ?: return
         scope.launch {
+            // Хвост прошлой попытки должен закончиться ДО новой: иначе его
+            // `finally` снял бы `establishing` у свежего подъёма, а старый
+            // `connect()` мог бы вернуться уже после старта нового.
+            val previous = connectJob
             stopTunnel()
+            val afterStop = connectGeneration
+            withTimeoutOrNull(RESTART_JOIN_TIMEOUT_MILLIS) { previous?.join() }
+            // Пока ждали, пользователь мог нажать «Отключить»: `stopTunnel`
+            // тогда снова сменил поколение, и поднимать туннель нельзя.
+            if (stopped || connectGeneration != afterStop) return@launch
             // Не `Connect`: `stopTunnel` увёл состояние в IDLE, и без этой строки
             // экран показал бы «Не подключено» — пользователь увидел бы, что
             // соединение пропало, и не узнал, что оно возвращается. `Recovering`
             // говорит и о перебое, и о том, что работа идёт.
             notifyState(SystemState.RECOVERING)
             delay(RESTART_PAUSE_MILLIS)
+            if (stopped || connectGeneration != afterStop) return@launch
             startTunnel(profile, lastBypassPath, restart = true)
         }
     }
@@ -683,6 +1021,7 @@ class VpnTunnelService : VpnService() {
         // Снимаем callback до остановки туннеля: после смерти сервиса система не
         // должна дёргать его методы.
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
+        runCatching { connectivity.unregisterNetworkCallback(transportNetworkCallback) }
         stopTunnel()
         scope.cancel()
         super.onDestroy()
@@ -793,10 +1132,28 @@ class VpnTunnelService : VpnService() {
          */
         private const val RESTART_PAUSE_MILLIS = 1_000L
 
-        /** Грейс после ESTABLISHED: прежнюю сеть система снимает из-за нашего туннеля. */
-        private const val NETWORK_SETTLE_MILLIS = 10_000L
+        /**
+         * Сколько ждать возврата старого `connect()` при перезапуске.
+         *
+         * `stop()` ядра обычно возвращает вызов сразу; таймаут нужен на случай
+         * зависшего JNI, чтобы сервис не остался в RECOVERING навсегда.
+         */
+        private const val RESTART_JOIN_TIMEOUT_MILLIS = 5_000L
 
-        /** Не перезапускаться по сети чаще: пара onLost+onAvailable — один переезд. */
-        private const val NETWORK_RESTART_MIN_INTERVAL = 15_000L
+        /**
+         * Задержка перед переподключением транспорта.
+         *
+         * Не ноль: системе нужно несколько мгновений, чтобы новая сеть стала
+         * сетью по умолчанию. Секунда не рвёт TUN и почти незаметна человеку.
+         */
+        private const val RECONNECT_AFTER_SECONDS = 1
+
+        /**
+         * Предел подряд идущих отказов `VpnService.protect()`.
+         *
+         * Восемь — с запасом на пару коротких переездов: настоящий локальный
+         * отказ не лечится повтором, а транзиентный успевает пройти раньше.
+         */
+        private const val MAX_SOCKET_PROTECT_FAILURES = 8
     }
 }

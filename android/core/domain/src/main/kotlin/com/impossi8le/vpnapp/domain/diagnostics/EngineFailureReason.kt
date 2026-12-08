@@ -46,5 +46,18 @@ fun describeEngineFailure(line: String): String? = when {
     line.contains("Network is unreachable", ignoreCase = true) ->
         "Нет доступа к сети"
 
+    // Ядро не смогло защитить транспортный сокет: `VpnService.protect` вернул
+    // false. В отчётах это выглядит как `PROTECT: fd=… вернул false` и
+    // `Transport Error: socket_protect error (UDP)`, после чего ядро
+    // перезапускается по кругу. Пользователю важно знать, что дело не в
+    // сервере, а в разрешении/состоянии VPN на устройстве.
+    line.contains("socket_protect error", ignoreCase = true) ->
+        "Система не дала защитить соединение — переподключитесь"
+
+    // Интерфейс уже не принимает пакеты: обычно это значит, что туннель
+    // разобрали или отозвали, а ядро ещё пишет в его дескриптор.
+    line.contains("TUN write exception", ignoreCase = true) ->
+        "Туннель перестал принимать трафик"
+
     else -> null
 }

@@ -1,6 +1,7 @@
 package com.impossi8le.vpnapp.vpnengine
 
 import com.impossi8le.vpnapp.domain.tunnel.CoreConfig
+import com.impossi8le.vpnapp.domain.tunnel.ProfileBudget
 import com.impossi8le.vpnapp.domain.tunnel.ProfileSanitizer
 import net.openvpn.ovpn3.ClientAPI_Config
 import net.openvpn.ovpn3.ClientAPI_EvalConfig
@@ -55,6 +56,15 @@ class OpenVpn3Session(
     private val coreConfig: CoreConfig = CoreConfig.fromProfile(null),
 ) {
 
+    /**
+     * Живой клиент ядра.
+     *
+     * `@Volatile` обязателен: [reconnect]/[pause]/[resume] зовутся из сетевого
+     * колбэка и с главного потока, а [start]/[stop] — из IO-корутины сервиса.
+     * Без volatile поток мог бы не увидеть уже созданного клиента, и
+     * «переподключение» молча ничего бы не сделало.
+     */
+    @Volatile
     private var client: EngineClient? = null
 
     /** Куда сообщать о состоянии. Ставится до [start]. */
@@ -170,7 +180,10 @@ class OpenVpn3Session(
 
         // Диагностика: показывает, что именно уходит ядру. Без неё сообщение
         // «option 'cert' not found» не отличить от «файл не прочитан».
-        val mergedText = merged.getProfileContent()
+        // Даём каждому remote больше времени, чем 10 секунд по умолчанию:
+        // медленное рукопожатие на мобильной сети иначе проигрывает следующему
+        // адресу. Директиву сервера не переписываем (см. [ProfileBudget]).
+        val mergedText = ProfileBudget.withServerPollTimeout(merged.getProfileContent())
         onLog?.invoke(
             "профиль ядру: ${mergedText.length} символов, " +
                 "cert=${mergedText.contains("cert")}, " +
@@ -211,7 +224,20 @@ class OpenVpn3Session(
             return
         }
 
-        val status: ClientAPI_Status = newClient.connect()
+        val status: ClientAPI_Status = try {
+            newClient.connect()
+        } catch (e: Exception) {
+            if (client === newClient) client = null
+            onState?.invoke(
+                EngineState.Failed(e.message ?: "ядро завершилось с ошибкой", fatal = true),
+            )
+            return
+        } finally {
+            // `connect()` возвращается только вместе с концом соединения.
+            // Держать после этого мёртвый клиент нельзя: `counters()` и
+            // `reconnect()` обращались бы к завершённой сессии.
+            if (client === newClient) client = null
+        }
         // Статус логируем ВСЕГДА, а не только при ошибке: успешное завершение
         // `connect()` тоже означает разрыв, и без строки «connect вернулся»
         // непонятно, ждать ли ещё или уже поздно.
@@ -221,9 +247,70 @@ class OpenVpn3Session(
         }
     }
 
+    /** Есть ли живая сессия ядра (ещё не остановленная и не завершившаяся). */
+    val isRunning: Boolean get() = client != null
+
+    /**
+     * Переподключить транспорт, не разбирая TUN.
+     *
+     * **Зачем это, а не `stop()` + `start()`.** Так делает клиент OpenVPN для
+     * Android: на смену сети он посылает ядру `network-change`, и ядро
+     * пересоздаёт транспортный сокет, заново проводя его через
+     * `socket_protect`. Интерфейс при этом остаётся, поэтому нет окна без
+     * защиты и нет риска отказа `establish()`.
+     *
+     * @param delaySeconds сколько секунд ядру подождать перед новой попыткой.
+     * @return `true`, если команда принята; `false` — сессии нет или ядро
+     *   отказало. Вызывающий не должен считать `false` доказательством
+     *   отсутствия связи: решение о полном перезапуске принимает сторож.
+     */
+    fun reconnect(delaySeconds: Int = 0): Boolean {
+        val active = client ?: return false
+        return runCatching {
+            active.reconnect(delaySeconds.coerceAtLeast(0))
+            true
+        }.getOrElse { e ->
+            onLog?.invoke("reconnect не принят ядром: ${e.message ?: "ошибка JNI"}")
+            false
+        }
+    }
+
+    /**
+     * Приостановить сессию, сохранив интерфейс.
+     *
+     * Нужно, когда сети нет вовсе: иначе ядро пишет в мёртвый сокет и заваливает
+     * журнал строками `Network is unreachable`. Возврат сети будит сессию через
+     * [resume], а не через новый туннель.
+     */
+    fun pause(reason: String): Boolean {
+        val active = client ?: return false
+        return runCatching {
+            active.pause(reason)
+            true
+        }.getOrElse { e ->
+            onLog?.invoke("pause не принят ядром: ${e.message ?: "ошибка JNI"}")
+            false
+        }
+    }
+
+    /** Возобновить сессию после [pause]. */
+    fun resume(): Boolean {
+        val active = client ?: return false
+        return runCatching {
+            active.resume()
+            true
+        }.getOrElse { e ->
+            onLog?.invoke("resume не принят ядром: ${e.message ?: "ошибка JNI"}")
+            false
+        }
+    }
+
     fun stop() {
-        runCatching { client?.stop() }
+        // Сначала отбираем ссылку: событие Disconnected ниже может прийти
+        // синхронно, и повторный stop() из него не должен трогать ядро второй раз.
+        val active = client
         client = null
+        runCatching { active?.stop() }
         onState?.invoke(EngineState.Disconnected)
     }
 

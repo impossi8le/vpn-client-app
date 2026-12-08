@@ -64,6 +64,22 @@ class EngineFailureReasonTest {
     }
 
     @Test
+    fun `отказ защиты сокета не выдаёт себя за отказ сервера`() {
+        assertEquals(
+            "Система не дала защитить соединение — переподключитесь",
+            describeEngineFailure("Transport Error: socket_protect error (UDP)"),
+        )
+    }
+
+    @Test
+    fun `мёртвый TUN назван отдельно`() {
+        assertEquals(
+            "Туннель перестал принимать трафик",
+            describeEngineFailure("TUN write exception: write_some: I/O error"),
+        )
+    }
+
+    @Test
     fun `обычная строка причины не выдумывает`() {
         assertNull(
             describeEngineFailure("event: name=CONNECTED error=false fatal=false info="),
