@@ -120,6 +120,21 @@
                 <data android:scheme="vpnapp" android:host="login" />
             </intent-filter>
         </activity>
+
+        <!-- Вход по почте: тот же /api/v1/auth/email/*, что у кабинета.
+             Не exported: экран получает токен сессии, снаружи его открывать нельзя. -->
+        <activity
+            android:name=".cabinet.EmailLoginActivity"
+            android:exported="false"
+            android:label="Вход по почте"
+            android:theme="@style/Theme.VpnApp" />
+
+        <!-- Смена региона: заявка на перевыпуск ключа. Тоже не exported. -->
+        <activity
+            android:name=".cabinet.RegionActivity"
+            android:exported="false"
+            android:label="Смена региона"
+            android:theme="@style/Theme.VpnApp" />
     </application>
 
 </manifest>

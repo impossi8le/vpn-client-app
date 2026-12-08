@@ -1,0 +1,80 @@
+package com.impossi8le.vpnapp.cabinet
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+
+/** Разбор ответов `/api/v1/...`: без него нативный вход молча ломался бы. */
+class CabinetApiTest {
+
+    private lateinit var server: MockWebServer
+
+    @BeforeEach
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+    }
+
+    @AfterEach
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun api() = CabinetApi(baseUrl = server.url("/").toString().trimEnd('/'))
+
+    @Test
+    fun `verify читает токен, срок и chat_id`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"token":"tok","expires_at":"2026-12-31T00:00:00Z","created":false,
+                   "account":{"id":7,"chat_id":42,"mail":"u@example.com"}}""",
+            ),
+        )
+
+        val session = api().verify("u@example.com", "123456").getOrThrow()
+
+        assertEquals("tok", session.token)
+        assertEquals(42L, session.chatId)
+        assertEquals("u@example.com", session.mail)
+    }
+
+    @Test
+    fun `regions читает цели, профили и лимит`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"current_region":"nl",
+                   "profiles":[{"id":17,"filename":"NLclient1.ovpn"}],
+                   "targets":[{"target":"GE_CLUSTER","region":"ge","title":"Германия",
+                               "available":true,"current":false}],
+                   "limits":{"allowed":2,"remaining":1,"window_days":7}}""",
+            ),
+        )
+
+        val options = api().regions("tok").getOrThrow()
+
+        assertEquals("nl", options.currentRegion)
+        assertEquals("GE_CLUSTER", options.targets.single().target)
+        assertEquals("17", options.profiles.single().id)
+        assertEquals(1, options.remaining)
+    }
+
+    @Test
+    fun `отказ API сохраняет код и попытки`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setBody("""{"error":{"code":"invalid_code","message":"no","attempts_left":3}}"""),
+        )
+
+        val error = api().verify("u@example.com", "000000").exceptionOrNull()
+
+        assertTrue(error is CabinetException)
+        assertEquals("invalid_code", (error as CabinetException).error.code)
+        assertEquals(3, error.error.attemptsLeft)
+    }
+}

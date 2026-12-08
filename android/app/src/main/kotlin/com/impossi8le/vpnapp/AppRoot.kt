@@ -1,5 +1,6 @@
 package com.impossi8le.vpnapp
 
+import android.content.Intent
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -15,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import com.impossi8le.vpnapp.cabinet.EmailLoginActivity
+import com.impossi8le.vpnapp.cabinet.RegionActivity
 import com.impossi8le.vpnapp.core.ui.UpdateDownloadState
 import com.impossi8le.vpnapp.core.ui.UpdateUiState
 import com.impossi8le.vpnapp.core.ui.VpnColors
@@ -253,6 +256,9 @@ fun AppRoot(
                 },
                 onPrivacyPolicy = { onIntent(AppIntent.OpenPrivacyPolicy) },
                 onTerms = { onIntent(AppIntent.OpenTerms) },
+                onEmailLogin = {
+                    context.startActivity(Intent(context, EmailLoginActivity::class.java))
+                },
             )
 
             AppDestination.LoginWaiting -> LoginWaitingScreen(
@@ -343,6 +349,9 @@ fun AppRoot(
                 onBack = { back() },
                 onToggleTelegramId = { onIntent(AppIntent.ToggleTelegramId) },
                 onConfirmCountrySwitchChange = { onIntent(AppIntent.SetConfirmCountrySwitch(it)) },
+                onRegionChange = {
+                    context.startActivity(Intent(context, RegionActivity::class.java))
+                },
                 onSupportChat = { onIntent(AppIntent.OpenSupportChat) },
                 onSendDiagnostics = { onIntent(AppIntent.SendDiagnostics) },
                 onOpenFeedback = { go(AppDestination.Feedback) },

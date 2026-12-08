@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.impossi8le.vpnapp.core.ui.MonoFont
 import com.impossi8le.vpnapp.core.ui.VpnColors
+import com.impossi8le.vpnapp.core.ui.VpnGhostButton
 import com.impossi8le.vpnapp.core.ui.VpnPrimaryButton
 import com.impossi8le.vpnapp.core.ui.VpnRadii
 
@@ -48,6 +49,7 @@ const val LOGIN_BUTTON_TAG = "login_button"
 const val LOGIN_TITLE_TAG = "login_title"
 const val LOGIN_PRIVACY_TAG = "login_privacy"
 const val LOGIN_TERMS_TAG = "login_terms"
+const val LOGIN_EMAIL_TAG = "login_email"
 
 /**
  * Экран входа (макет «1. Вход»).
@@ -64,6 +66,7 @@ fun LoginScreen(
     onLogin: () -> Unit,
     onPrivacyPolicy: () -> Unit,
     onTerms: () -> Unit,
+    onEmailLogin: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Прокрутка нужна ради малых экранов: без неё на низком разрешении
@@ -160,6 +163,13 @@ fun LoginScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 14.dp),
+            )
+
+            VpnGhostButton(
+                text = "Войти по почте",
+                onClick = onEmailLogin,
+                testTag = LOGIN_EMAIL_TAG,
+                modifier = Modifier.padding(top = 12.dp),
             )
 
             Row(

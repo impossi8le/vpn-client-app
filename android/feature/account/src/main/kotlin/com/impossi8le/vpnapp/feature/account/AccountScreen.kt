@@ -35,6 +35,7 @@ import com.impossi8le.vpnapp.core.ui.VpnSwitch
 const val ACCOUNT_BACK_TAG = "account_back"
 const val ACCOUNT_REVEAL_ID_TAG = "account_reveal_id"
 const val ACCOUNT_CONFIRM_SWITCH_TAG = "account_confirm_switch"
+const val ACCOUNT_REGION_TAG = "account_region"
 const val ACCOUNT_SUPPORT_CHAT_TAG = "account_support_chat"
 const val ACCOUNT_SEND_DIAGNOSTICS_TAG = "account_send_diagnostics"
 const val ACCOUNT_FEEDBACK_TAG = "account_feedback"
@@ -103,6 +104,7 @@ fun AccountScreen(
     onBack: () -> Unit,
     onToggleTelegramId: () -> Unit,
     onConfirmCountrySwitchChange: (Boolean) -> Unit,
+    onRegionChange: () -> Unit = {},
     onSupportChat: () -> Unit,
     onSendDiagnostics: () -> Unit,
     onOpenFeedback: () -> Unit,
@@ -185,6 +187,13 @@ fun AccountScreen(
                             onCheckedChange = onConfirmCountrySwitchChange,
                             testTag = ACCOUNT_CONFIRM_SWITCH_TAG,
                         )
+                    },
+                )
+                VpnRow(
+                    key = "Смена региона",
+                    sub = "Перевыпуск ключа в другой стране",
+                    trailing = {
+                        LinkAction("Сменить ›", onRegionChange, ACCOUNT_REGION_TAG)
                     },
                 )
             }
