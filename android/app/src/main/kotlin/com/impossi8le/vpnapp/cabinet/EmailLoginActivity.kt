@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -124,6 +126,27 @@ private fun Throwable.userMessage(): String = when (this) {
     else -> "Нет связи с кабинетом. Проверьте интернет."
 }
 
+/**
+ * Цвета поля ввода под тёмную тему.
+ *
+ * Без них Material3 берёт цвета светлой схемы, и введённый текст оказывается
+ * почти чёрным на почти чёрном фоне — человек видит пустое поле, хотя буквы
+ * там есть. Это и был «тёмный шрифт» на экране почты.
+ */
+@Composable
+private fun cabinetFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = VpnColors.Bone,
+    unfocusedTextColor = VpnColors.Bone,
+    disabledTextColor = VpnColors.Ash,
+    cursorColor = VpnColors.Ice,
+    focusedBorderColor = VpnColors.Ice,
+    unfocusedBorderColor = VpnColors.Edge,
+    focusedLabelColor = VpnColors.Ice,
+    unfocusedLabelColor = VpnColors.TextSecondary,
+    focusedContainerColor = Color.Transparent,
+    unfocusedContainerColor = Color.Transparent,
+)
+
 @Composable
 private fun EmailLoginScreen(
     requestCode: (String, () -> Unit, (String) -> Unit) -> Unit,
@@ -176,6 +199,7 @@ private fun EmailLoginScreen(
                 singleLine = true,
                 enabled = !busy,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                colors = cabinetFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 24.dp),
@@ -216,6 +240,7 @@ private fun EmailLoginScreen(
                     singleLine = true,
                     enabled = !busy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = cabinetFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 16.dp),
