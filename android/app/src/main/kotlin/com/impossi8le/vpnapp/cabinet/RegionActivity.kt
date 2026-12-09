@@ -4,8 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,22 +35,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.impossi8le.vpnapp.core.ui.VpnColors
+import com.impossi8le.vpnapp.core.ui.VpnRadii
 import com.impossi8le.vpnapp.security.AndroidSecureBackend
 import com.impossi8le.vpnapp.security.SessionStoreImpl
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+const val REGION_KEYS_TAG = "region_keys"
+const val REGION_KEY_PREFIX = "region_key_"
+const val REGION_COUNTRIES_TAG = "region_countries"
+const val REGION_SUBMIT_TAG = "region_submit"
+
 /**
- * Смена региона: заявка на перевыпуск ключа, как в кабинете.
+ * Смена региона: сперва ключ, потом страна.
  *
- * Регион — не выбор строки в списке конфигов, а асинхронная заявка платформе:
- * старый ключ отключается после доставки нового. Поэтому экран честно
- * показывает состояния «готовим», «готово», «не вышло», а не рисует мгновенный
- * успех.
+ * Регион — не выбор строки в списке направлений, а перевыпуск конкретного ключа:
+ * человек нажимает тот конфиг, который его не устраивает, и уже для него выбирает
+ * страну. Старый ключ отключается после доставки нового, поэтому экран честно
+ * показывает состояния «готовим», «готово», «не вышло», а не мгновенный успех.
  */
 class RegionActivity : ComponentActivity() {
 
@@ -79,7 +89,7 @@ private fun Throwable.regionMessage(): String = when (this) {
     is CabinetException -> when (error.code) {
         "telegram_required" -> "К этому аккаунту не привязан Telegram — смена региона доступна только аккаунту с Telegram."
         "unauthorized" -> "Сессия недействительна — войдите заново."
-        "target_is_current" -> "Это уже текущий регион."
+        "target_is_current" -> "Это уже текущий регион ключа."
         "target_unavailable" -> "Это направление сейчас недоступно."
         "limit_exceeded" -> "Лимит перевыпусков исчерпан."
         else -> error.message
@@ -100,8 +110,8 @@ private fun RegionScreen(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var step by remember { mutableStateOf<RegionStep>(RegionStep.Keys) }
     var selectedTarget by remember { mutableStateOf<String?>(null) }
-    var requestId by remember { mutableStateOf<String?>(null) }
     var regionStatus by remember { mutableStateOf<RegionStatus?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -115,14 +125,18 @@ private fun RegionScreen(
         load(token).fold(
             onSuccess = {
                 options = it
-                selectedTarget = it.targets.firstOrNull { target ->
-                    target.available && !target.current
-                }?.target
                 error = null
             },
             onFailure = { error = it.regionMessage() },
         )
         loading = false
+    }
+
+    // Системный «назад» с выбора страны возвращает к ключам: это предыдущий шаг
+    // того же сценария, а не выход из приложения.
+    BackHandler(enabled = step is RegionStep.Country) {
+        step = RegionStep.Keys
+        selectedTarget = null
     }
 
     Column(
@@ -137,6 +151,16 @@ private fun RegionScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (step is RegionStep.Country) {
+                TextButton(
+                    onClick = {
+                        step = RegionStep.Keys
+                        selectedTarget = null
+                    },
+                ) { Text("‹ Другой ключ", color = VpnColors.Ice) }
+            } else {
+                Text("")
+            }
             TextButton(onClick = onClose) { Text("Закрыть", color = VpnColors.Ice) }
         }
 
@@ -146,110 +170,43 @@ private fun RegionScreen(
             fontSize = 25.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
-        Text(
-            text = "Ключ перевыпускается в другом регионе. Старый отключится после доставки нового, срок действия сохранится.",
-            color = VpnColors.TextSecondary,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            modifier = Modifier.padding(top = 8.dp),
-        )
 
         when {
-            loading -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 28.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) { CircularProgressIndicator(color = VpnColors.Ice) }
-            }
+            loading -> Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 28.dp),
+                horizontalArrangement = Arrangement.Center,
+            ) { CircularProgressIndicator(color = VpnColors.Ice) }
 
-            requestId != null -> {
-                StatusBlock(status = regionStatus, requestId = requestId.orEmpty())
+            options == null -> Unit
+
+            step is RegionStep.Pending -> {
+                val pending = step as RegionStep.Pending
+                StatusBlock(status = regionStatus, requestId = pending.requestId)
                 TextButton(onClick = onOpenCabinet, modifier = Modifier.fillMaxWidth()) {
                     Text("Открыть кабинет", color = VpnColors.Ice)
                 }
             }
 
-            options != null -> {
-                val current = options!!.targets.firstOrNull { it.current }
-                current?.let {
-                    Text(
-                        text = "Сейчас: " + it.title,
-                        color = VpnColors.TextSecondary,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 20.dp),
-                    )
-                }
-                options!!.remaining?.let { remaining ->
-                    Text(
-                        text = "Осталось $remaining перевыпусков",
-                        color = VpnColors.Ash,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-
-                Text(
-                    text = "Направление",
-                    color = VpnColors.Bone,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 20.dp),
-                )
-                val available = options!!.targets.filter { it.available && !it.current }
-                if (available.isEmpty()) {
-                    Text(
-                        text = "Сейчас переехать некуда — доступных направлений нет.",
-                        color = VpnColors.TextSecondary,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                }
-                available.forEach { target ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = selectedTarget == target.target,
-                                onClick = { selectedTarget = target.target },
-                            )
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(
-                            selected = selectedTarget == target.target,
-                            onClick = { selectedTarget = target.target },
-                            colors = RadioButtonDefaults.colors(selectedColor = VpnColors.Ice),
-                        )
-                        Text(
-                            text = target.title,
-                            color = VpnColors.Mist,
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
-                    }
-                }
-
-                val blocked = options!!.targets.filter { !it.available }
-                if (blocked.isNotEmpty()) {
-                    Text(
-                        text = "Недоступны сейчас: " + blocked.joinToString(", ") { it.title },
-                        color = VpnColors.Ash,
-                        fontSize = 11.5.sp,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        val target = selectedTarget ?: return@Button
-                        val auth = token ?: return@Button
+            step is RegionStep.Country -> {
+                val key = (step as RegionStep.Country).key
+                CountryStep(
+                    options = options!!,
+                    key = key,
+                    busy = busy,
+                    selectedTarget = selectedTarget,
+                    onSelect = { selectedTarget = it },
+                    onSubmit = {
+                        val target = selectedTarget ?: return@CountryStep
+                        val auth = token ?: return@CountryStep
                         busy = true
                         error = null
                         scope.launch {
-                            request(auth, target, options!!.profiles.firstOrNull()?.id).fold(
+                            request(auth, target, key.id).fold(
                                 onSuccess = { id ->
-                                    requestId = id
+                                    step = RegionStep.Pending(id)
+                                    regionStatus = null
                                     repeat(20) {
                                         delay(3_000)
                                         status(auth, id).fold(
@@ -262,22 +219,26 @@ private fun RegionScreen(
                                             return@launch
                                         }
                                     }
+                                    busy = false
                                 },
-                                onFailure = { error = it.regionMessage() },
+                                onFailure = {
+                                    error = it.regionMessage()
+                                    busy = false
+                                },
                             )
-                            busy = false
                         }
                     },
-                    enabled = !busy && selectedTarget != null,
-                    colors = ButtonDefaults.buttonColors(containerColor = VpnColors.Ice),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 20.dp)
-                        .height(52.dp),
-                ) {
-                    Text(if (busy) "Отправляем…" else "Перевыпустить ключ", color = VpnColors.Void)
-                }
+                )
             }
+
+            else -> KeysStep(
+                options = options!!,
+                onPick = { key ->
+                    selectedTarget = null
+                    error = null
+                    step = RegionStep.Country(key)
+                },
+            )
         }
 
         error?.let {
@@ -300,6 +261,189 @@ private fun RegionScreen(
     }
 }
 
+/** Шаг 1: какой ключ меняем. Человек нажимает конфиг, который его не устраивает. */
+@Composable
+private fun KeysStep(
+    options: RegionOptions,
+    onPick: (RegionKey) -> Unit,
+) {
+    Text(
+        text = "Нажмите на ключ, который хотите перенести в другую страну. " +
+            "Старый отключится после доставки нового, срок действия сохранится.",
+        color = VpnColors.TextSecondary,
+        fontSize = 13.5.sp,
+        lineHeight = 20.sp,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+
+    val current = options.targets.firstOrNull { it.current }
+    if (current != null) {
+        Text(
+            text = "Сейчас действует: " + current.title,
+            color = VpnColors.TextSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+    }
+    options.remaining?.let { remaining ->
+        val window = options.windowDays
+        Text(
+            text = if (window != null) {
+                "Осталось " + remaining + " из " + options.allowed + " за " + window + " дн."
+            } else {
+                "Осталось перевыпусков: " + remaining
+            },
+            color = VpnColors.Ash,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+
+    val keys = regionKeys(options)
+    if (keys.isEmpty()) {
+        Text(
+            text = "Ключей нет — менять нечего. Ключ появляется после покупки подписки.",
+            color = VpnColors.TextSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 20.dp),
+        )
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp)
+            .testTag(REGION_KEYS_TAG),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        keys.forEach { key ->
+            val country = regionTitle(options, key.region) ?: key.region?.uppercase()
+            val expiry = formatRegionDate(key.expirationDate)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VpnColors.Carbon, RoundedCornerShape(VpnRadii.Card.dp))
+                    .clickable { onPick(key) }
+                    .padding(16.dp)
+                    .testTag(REGION_KEY_PREFIX + key.id),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = key.filename,
+                        color = VpnColors.Bone,
+                        fontSize = 15.sp,
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            country,
+                            expiry?.let { "до " + it },
+                        ).joinToString(" · "),
+                        color = VpnColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                Text("›", color = VpnColors.Ice, fontSize = 20.sp)
+            }
+        }
+    }
+}
+
+/** Шаг 2: куда переехать. Список стран — только те, что реально доступны. */
+@Composable
+private fun CountryStep(
+    options: RegionOptions,
+    key: RegionKey,
+    busy: Boolean,
+    selectedTarget: String?,
+    onSelect: (String) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val country = regionTitle(options, key.region) ?: key.region?.uppercase() ?: "регион не указан"
+    Text(
+        text = "Ключ " + key.filename,
+        color = VpnColors.Bone,
+        fontSize = 15.sp,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+    Text(
+        text = "Сейчас: " + country + ". Срок действия сохранится, старый ключ отключится " +
+            "после доставки нового.",
+        color = VpnColors.TextSecondary,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+
+    Text(
+        text = "Куда переехать",
+        color = VpnColors.Bone,
+        fontSize = 16.sp,
+        modifier = Modifier.padding(top = 20.dp),
+    )
+
+    val choices = countryChoices(options, key)
+    val unavailable = unavailableCountries(options, key)
+    if (choices.isEmpty()) {
+        Text(
+            text = "Сейчас переехать некуда — доступных стран нет.",
+            color = VpnColors.TextSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+    }
+    Column(modifier = Modifier.testTag(REGION_COUNTRIES_TAG)) {
+        choices.forEach { target ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = selectedTarget == target.target,
+                        onClick = { onSelect(target.target) },
+                    )
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = selectedTarget == target.target,
+                    onClick = { onSelect(target.target) },
+                    colors = RadioButtonDefaults.colors(selectedColor = VpnColors.Ice),
+                )
+                Text(
+                    text = target.title,
+                    color = VpnColors.Mist,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+        }
+    }
+
+    if (unavailable.isNotEmpty()) {
+        Text(
+            text = "Недоступны сейчас: " + unavailable.joinToString(", ") { it.title },
+            color = VpnColors.Ash,
+            fontSize = 11.5.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+
+    Button(
+        onClick = onSubmit,
+        enabled = !busy && selectedTarget != null,
+        colors = ButtonDefaults.buttonColors(containerColor = VpnColors.Ice),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 20.dp)
+            .height(52.dp)
+            .testTag(REGION_SUBMIT_TAG),
+    ) {
+        Text(if (busy) "Отправляем…" else "Перевыпустить ключ", color = VpnColors.Void)
+    }
+}
+
 @Composable
 private fun StatusBlock(status: RegionStatus?, requestId: String) {
     Column(modifier = Modifier.padding(top = 24.dp)) {
@@ -308,7 +452,7 @@ private fun StatusBlock(status: RegionStatus?, requestId: String) {
                 Text("Готово", color = VpnColors.Green, fontSize = 20.sp)
                 status.newFilename?.let {
                     Text(
-                        "Новый файл: $it",
+                        "Новый файл: " + it,
                         color = VpnColors.Mist,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 8.dp),
@@ -316,7 +460,7 @@ private fun StatusBlock(status: RegionStatus?, requestId: String) {
                 }
                 status.expirationDate?.let {
                     Text(
-                        "Действует до: $it",
+                        "Действует до: " + it,
                         color = VpnColors.TextSecondary,
                         fontSize = 13.sp,
                     )
@@ -338,7 +482,7 @@ private fun StatusBlock(status: RegionStatus?, requestId: String) {
             else -> {
                 Text("Готовим ключ", color = VpnColors.Bone, fontSize = 20.sp)
                 Text(
-                    "Заявка $requestId принята. Обновляем состояние каждые 3 секунды.",
+                    "Заявка " + requestId + " принята. Обновляем состояние каждые 3 секунды.",
                     color = VpnColors.TextSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 8.dp),

@@ -64,6 +64,41 @@ class CabinetApiTest {
     }
 
     @Test
+    fun `regions читает страну и срок у каждого ключа`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"current_region":"nl",
+                   "profiles":[{"id":17,"filename":"NLclient1.ovpn","region":"nl","expiration_date":"2026-12-01"},
+                               {"id":18,"filename":"AUclient27.ovpn","region":"au","expiration_date":"2026-12-05"}],
+                   "targets":[{"target":"AU_CLUSTER","region":"au","title":"Австрия",
+                               "available":true,"current":false}],
+                   "limits":{"allowed":2,"remaining":1,"window_days":7}}""",
+            ),
+        )
+
+        val options = api().regions("tok").getOrThrow()
+
+        assertEquals(listOf("nl", "au"), options.profiles.map { it.region })
+        assertEquals("2026-12-05", options.profiles[1].expirationDate)
+    }
+
+    @Test
+    fun `regions понимает старый ответ с одним профилем`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"current_region":"nl",
+                   "profile":{"id":17,"filename":"NLclient1.ovpn"},
+                   "targets":[],"limits":{}}""",
+            ),
+        )
+
+        val options = api().regions("tok").getOrThrow()
+
+        assertEquals("NLclient1.ovpn", options.profiles.single().filename)
+        assertEquals("nl", regionCodeFromFilename(options.profiles.single().filename))
+    }
+
+    @Test
     fun `отказ API сохраняет код и попытки`() = runBlocking {
         server.enqueue(
             MockResponse()

@@ -38,6 +38,9 @@ data class RegionTarget(
 data class RegionProfile(
     val id: String,
     val filename: String,
+    /** Код страны из ответа; старые ответы его не дают — тогда берётся из имени. */
+    val region: String? = null,
+    val expirationDate: String? = null,
 )
 
 data class RegionOptions(
@@ -111,9 +114,12 @@ class CabinetApi(
     suspend fun regions(token: String): Result<RegionOptions> = call {
         val root = parseObject(get("/api/v1/regions", token))
         val profiles = root["profiles"]?.jsonArray.orEmpty().mapNotNull { element ->
-            val item = element.jsonObject
-            val id = item["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            RegionProfile(id = id, filename = item["filename"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            parseProfile(element.jsonObject)
+        }.ifEmpty {
+            // Старая платформа отдаёт один профиль полем profile, а не списком.
+            root["profile"]?.jsonObject?.let { single ->
+                listOfNotNull(parseProfile(single))
+            }.orEmpty()
         }
         val targets = root["targets"]?.jsonArray.orEmpty().mapNotNull { element ->
             val item = element.jsonObject
@@ -136,6 +142,17 @@ class CabinetApi(
             allowed = limits?.get("allowed")?.jsonPrimitive?.intOrNull,
             remaining = limits?.get("remaining")?.jsonPrimitive?.intOrNull,
             windowDays = limits?.get("window_days")?.jsonPrimitive?.intOrNull,
+        )
+    }
+
+    private fun parseProfile(item: JsonObject): RegionProfile? {
+        val id = item["id"]?.jsonPrimitive?.contentOrNull ?: return null
+        val filename = item["filename"]?.jsonPrimitive?.contentOrNull ?: return null
+        return RegionProfile(
+            id = id,
+            filename = filename,
+            region = item["region"]?.jsonPrimitive?.contentOrNull,
+            expirationDate = item["expiration_date"]?.jsonPrimitive?.contentOrNull,
         )
     }
 
