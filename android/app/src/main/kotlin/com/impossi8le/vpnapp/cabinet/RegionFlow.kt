@@ -73,6 +73,28 @@ fun regionTitle(options: RegionOptions, region: String?): String? {
 }
 
 /**
+ * Название страны для ключа, даже если она не предлагается как цель.
+ *
+ * Цели от сервера содержат только доступные направления: ключ в выключенном
+ * регионе иначе подписывался бы кодом «AU» вместо «Австрия». Названия — те же,
+ * что у бота, чтобы одна страна называлась одинаково на всех экранах.
+ */
+fun regionName(options: RegionOptions, region: String?): String? {
+    if (region == null) return null
+    return regionTitle(options, region) ?: REGION_NAMES[region] ?: region.uppercase()
+}
+
+private val REGION_NAMES = mapOf(
+    "nl" to "Нидерланды",
+    "au" to "Австрия",
+    "ge" to "Германия",
+    "lv" to "Латвия",
+    "usa" to "США",
+    "fn" to "Финляндия",
+    "sw" to "Швеция",
+)
+
+/**
  * Куда можно переехать из выбранного ключа.
  *
  * Своя страна исключена: платформа отвечает на неё target_is_current, и
@@ -95,6 +117,21 @@ fun unavailableCountries(options: RegionOptions, key: RegionKey): List<RegionTar
     return options.targets.filter { target ->
         !target.available && (own == null || target.region != own)
     }
+}
+
+/**
+ * Ошибка платформы, пригодная для экрана.
+ *
+ * Платформа кладёт в error то, что оказалось в stderr утилиты: при сбое выпуска
+ * это прогресс openssl ("......+.+......") — точки и плюсы. Показывать такой дамп
+ * человеку значит сообщать «не удалось» на непонятном языке; null означает
+ * «причина не для человека», и экран говорит только «перевыпуск не удался».
+ */
+fun humanRegionError(text: String?): String? {
+    val value = text?.trim().orEmpty()
+    if (value.isEmpty()) return null
+    if (value.count { it.isLetter() } < 3) return null
+    return value
 }
 
 /** "2026-12-09" -> "09.12.2026"; неразобранное возвращается как есть. */

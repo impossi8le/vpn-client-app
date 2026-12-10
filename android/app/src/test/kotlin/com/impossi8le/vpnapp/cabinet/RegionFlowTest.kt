@@ -121,6 +121,28 @@ class RegionFlowTest {
     }
 
     @Test
+    fun `страна без доступной цели называется по-человечески`() {
+        val opts = options(
+            profiles = emptyList(),
+            targets = listOf(target("GE_CLUSTER", "ge", "Германия")),
+        )
+
+        assertEquals("Германия", regionName(opts, "ge"))
+        // Австрия сейчас не предлагается как цель — кодом «AU» её называть нельзя.
+        assertEquals("Австрия", regionName(opts, "au"))
+        assertEquals("XX", regionName(opts, "xx"))
+        assertNull(regionName(opts, null))
+    }
+
+    @Test
+    fun `дамп платформы не показывается как причина`() {
+        assertEquals("Направление временно недоступно", humanRegionError("Направление временно недоступно"))
+        assertNull(humanRegionError("......+.+......+...+.....+....+"))
+        assertNull(humanRegionError("   "))
+        assertNull(humanRegionError(null))
+    }
+
+    @Test
     fun `дата срока показывается по-человечески`() {
         assertEquals("09.12.2026", formatRegionDate("2026-12-09"))
         assertEquals("09.12.2026", formatRegionDate("2026-12-09T10:00:00Z"))

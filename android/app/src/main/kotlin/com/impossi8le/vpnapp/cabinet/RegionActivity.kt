@@ -318,7 +318,7 @@ private fun KeysStep(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         keys.forEach { key ->
-            val country = regionTitle(options, key.region) ?: key.region?.uppercase()
+            val country = regionName(options, key.region)
             val expiry = formatRegionDate(key.expirationDate)
             Row(
                 modifier = Modifier
@@ -361,7 +361,7 @@ private fun CountryStep(
     onSelect: (String) -> Unit,
     onSubmit: () -> Unit,
 ) {
-    val country = regionTitle(options, key.region) ?: key.region?.uppercase() ?: "регион не указан"
+    val country = regionName(options, key.region) ?: "регион не указан"
     Text(
         text = "Ключ " + key.filename,
         color = VpnColors.Bone,
@@ -469,7 +469,7 @@ private fun StatusBlock(status: RegionStatus?, requestId: String) {
 
             "failed" -> {
                 Text("Перевыпуск не удался", color = VpnColors.Red, fontSize = 20.sp)
-                status.error?.let {
+                humanRegionError(status.error)?.let {
                     Text(
                         it,
                         color = VpnColors.TextSecondary,
