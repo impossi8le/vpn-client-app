@@ -4,6 +4,7 @@ import com.impossi8le.vpnapp.domain.tunnel.BypassCatalog
 import com.impossi8le.vpnapp.domain.tunnel.BypassResolve
 import com.impossi8le.vpnapp.domain.tunnel.BypassRoute
 import com.impossi8le.vpnapp.domain.tunnel.BypassService
+import com.impossi8le.vpnapp.domain.tunnel.BypassSnapshot
 import com.impossi8le.vpnapp.domain.tunnel.BypassWrite
 import com.impossi8le.vpnapp.testsupport.FakeBypassControl
 import kotlinx.coroutines.Dispatchers
@@ -437,6 +438,81 @@ class BypassViewModelTest {
         vm.addCustom()
 
         assertTrue(vm.state.value.messageError)
+    }
+
+    @Test
+    fun `при 409 перечитывает список и повторяет правку с новой ревизией`() = runTest(scheduler) {
+        val mine = BypassRoute("87.240.132.0", 24)
+        val other = BypassRoute("5.255.255.0", 24)
+        val fake = FakeBypassControl(
+            routesResult = emptyList(),
+            resolveResult = BypassResolve.Resolved(listOf(mine)),
+            writeResult = BypassWrite.Applied(2),
+            revisionResult = "rev-1",
+        )
+        fake.routesAfterWrite = listOf(other, mine.copy(name = "Работа"))
+        val vm = BypassViewModel(fake, supported = true)
+        vm.start()
+        vm.onCustomInputChange("vk.com")
+        vm.onCustomNameChange("Работа")
+        fake.nextWriteResults.add(BypassWrite.Conflict)
+        // Первая попытка всё ещё видит rev-1; после 409 — уже rev-2 с чужой правкой.
+        fake.nextSnapshots.add(BypassSnapshot(emptyList(), "rev-1"))
+        fake.nextSnapshots.add(BypassSnapshot(listOf(other), "rev-2"))
+
+        vm.addCustom()
+
+        assertEquals(2, fake.setCount, "после конфликта запись повторена")
+        assertEquals("rev-2", fake.lastSetRevision, "повтор идёт с ревизией свежего снимка")
+        assertEquals(
+            listOf(other, mine.copy(name = "Работа")),
+            fake.lastSetRoutes,
+            "чужая правка сохраняется: она была в свежем снимке",
+        )
+        assertEquals(fake.lastSetRoutes, vm.state.value.routes)
+        assertFalse(vm.state.value.messageError)
+        assertEquals("Добавлено: Работа", vm.state.value.message)
+    }
+
+    @Test
+    fun `если конфликт не уступает, запись прекращается и список перечитывается`() = runTest(scheduler) {
+        val fake = FakeBypassControl(
+            routesResult = emptyList(),
+            resolveResult = BypassResolve.Resolved(listOf(BypassRoute("87.240.132.0", 24))),
+            writeResult = BypassWrite.Conflict,
+        )
+        val vm = BypassViewModel(fake, supported = true)
+        vm.start()
+        vm.onCustomInputChange("vk.com")
+
+        vm.addCustom()
+
+        assertEquals(3, fake.setCount, "число попыток ограничено")
+        assertTrue(vm.state.value.messageError)
+        assertTrue(vm.state.value.message!!.isNotBlank())
+        assertFalse(vm.state.value.applying)
+    }
+
+    @Test
+    fun `неудачное перечитывание перед записью не затирает список`() = runTest(scheduler) {
+        val keep = BypassRoute("77.88.0.0", 16)
+        val fake = FakeBypassControl(
+            routesResult = listOf(keep),
+            resolveResult = BypassResolve.Resolved(listOf(BypassRoute("87.240.132.0", 24))),
+            writeResult = BypassWrite.Applied(1),
+        )
+        val vm = BypassViewModel(fake, supported = true)
+        vm.start()
+        vm.onCustomInputChange("vk.com")
+        // Связь пропала после start: старый локальный список есть, свежего снимка нет.
+        fake.routesResult = null
+
+        vm.addCustom()
+
+        assertEquals(0, fake.setCount, "без свежего снимка писать нельзя: затёрли бы чужой список")
+        assertTrue(vm.state.value.messageError)
+        assertTrue(vm.state.value.routesFailed)
+        assertEquals(listOf(keep), vm.state.value.routes)
     }
 
     // --- Недействительная сессия (401) ---

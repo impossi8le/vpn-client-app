@@ -152,6 +152,40 @@ class BypassApiTest {
     }
 
     @Test
+    fun `set шлёт ревизию из снимка как expected_revision`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"ok":true,"count":1,"revision":"rev-2"}"""),
+        )
+
+        api.set(listOf(BypassRoute("87.240.129.0", 24)), expectedRevision = "rev-1")
+
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"expected_revision\":\"rev-1\""), "ревизия уходит в теле: $body")
+    }
+
+    @Test
+    fun `set без ревизии не выдумывает expected_revision`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"count":1}"""))
+
+        api.set(listOf(BypassRoute("87.240.129.0", 24)))
+
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(!body.contains("expected_revision"), "старому серверу поле не шлём: $body")
+    }
+
+    @Test
+    fun `409 на set это Conflict, а не общий сбой`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(409)
+                .setBody("""{"error":{"code":"bypass_conflict","retryable":true}}"""),
+        )
+        assertEquals(
+            BypassWrite.Conflict,
+            api.set(listOf(BypassRoute("87.240.129.0", 24)), expectedRevision = "rev-1"),
+        )
+    }
+
+    @Test
     fun `сбой сети на set это Failed`() = runTest {
         server.enqueue(MockResponse().setResponseCode(500).setBody(""))
         assertEquals(BypassWrite.Failed, api.set(listOf(BypassRoute("87.240.129.0", 24))))
@@ -164,7 +198,7 @@ class BypassApiTest {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody("""{"routes":["87.240.129.0/24","не-адрес"]}"""),
         )
-        assertEquals(listOf(BypassRoute("87.240.129.0", 24)), api.fetchRoutes())
+        assertEquals(listOf(BypassRoute("87.240.129.0", 24)), api.fetchSnapshot()?.routes)
     }
 
     @Test
@@ -181,7 +215,7 @@ class BypassApiTest {
                 BypassRoute("87.240.129.0", 24, name = "ВКонтакте"),
                 BypassRoute("155.212.204.0", 24),
             ),
-            api.fetchRoutes(),
+            api.fetchSnapshot()?.routes,
         )
     }
 
@@ -192,14 +226,36 @@ class BypassApiTest {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody("""{"routes":["87.240.129.0/24"]}"""),
         )
-        assertEquals(listOf(BypassRoute("87.240.129.0", 24)), api.fetchRoutes())
+        assertEquals(listOf(BypassRoute("87.240.129.0", 24)), api.fetchSnapshot()?.routes)
     }
 
     @Test
     fun `сбой чтения это null, а не пустой список`() = runTest {
         // Пустой список значил бы «обходов нет»; null — «прочитать не удалось».
         server.enqueue(MockResponse().setResponseCode(500).setBody(""))
-        assertNull(api.fetchRoutes())
+        assertNull(api.fetchSnapshot())
+    }
+
+    @Test
+    fun `ревизия из GET сохраняется в снимке`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"routes":["87.240.129.0/24"],"entries":[{"cidr":"87.240.129.0/24","label":"vk.com"}],"revision":"rev-1"}""",
+            ),
+        )
+
+        val snapshot = api.fetchSnapshot()
+
+        assertEquals(listOf(BypassRoute("87.240.129.0", 24, name = "vk.com")), snapshot?.routes)
+        assertEquals("rev-1", snapshot?.revision)
+    }
+
+    @Test
+    fun `старый сервер без revision даёт снимок с null-ревизией`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"routes":["87.240.129.0/24"]}"""))
+        val snapshot = api.fetchSnapshot()
+        assertEquals(listOf(BypassRoute("87.240.129.0", 24)), snapshot?.routes)
+        assertNull(snapshot?.revision)
     }
 
     // --- Токен сессии в авторизованных вызовах ---
@@ -229,7 +285,7 @@ class BypassApiTest {
 
         // /app/bypass-routes открыт по замыслу — заголовок туда не шлём.
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"routes":[]}"""))
-        api.fetchRoutes()
+        api.fetchSnapshot()?.routes
         assertNull(server.takeRequest().getHeader("Authorization"))
     }
 
@@ -264,6 +320,7 @@ class BypassApiTest {
 
         assertEquals(BypassWrite.Invalid, mapSetStatus(400))
         assertEquals(BypassWrite.NotAuthorized, mapSetStatus(401))
+        assertEquals(BypassWrite.Conflict, mapSetStatus(409))
         assertEquals(BypassWrite.Failed, mapSetStatus(503))
         assertNull(mapSetStatus(200))
     }

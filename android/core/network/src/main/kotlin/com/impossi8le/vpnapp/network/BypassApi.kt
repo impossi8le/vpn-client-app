@@ -5,6 +5,7 @@ import com.impossi8le.vpnapp.domain.tunnel.BypassControl
 import com.impossi8le.vpnapp.domain.tunnel.BypassResolve
 import com.impossi8le.vpnapp.domain.tunnel.BypassRoute
 import com.impossi8le.vpnapp.domain.tunnel.BypassService
+import com.impossi8le.vpnapp.domain.tunnel.BypassSnapshot
 import com.impossi8le.vpnapp.domain.tunnel.BypassWrite
 import com.impossi8le.vpnapp.domain.tunnel.label
 import com.impossi8le.vpnapp.domain.tunnel.parseBypassCidr
@@ -41,7 +42,7 @@ class BypassApi(
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) : BypassControl {
 
-    override suspend fun fetchRoutes(): List<BypassRoute>? = withContext(Dispatchers.IO) {
+    override suspend fun fetchSnapshot(): BypassSnapshot? = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
                 .url("${client.baseUrl}/app/bypass-routes?platform=$platform")
@@ -49,7 +50,7 @@ class BypassApi(
                 .build()
             client.http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
-                parseRoutes(response.body?.string().orEmpty())
+                parseSnapshot(response.body?.string().orEmpty())
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -97,7 +98,7 @@ class BypassApi(
             client.http.newCall(request).execute().use { response ->
                 val outcome = mapResolveStatus(response.code)
                 if (outcome != null) outcome
-                else BypassResolve.Resolved(parseRoutes(response.body?.string().orEmpty()))
+                else BypassResolve.Resolved(parseSnapshot(response.body?.string().orEmpty()).routes)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -106,7 +107,10 @@ class BypassApi(
         }
     }
 
-    override suspend fun set(routes: List<BypassRoute>): BypassWrite = withContext(Dispatchers.IO) {
+    override suspend fun set(
+        routes: List<BypassRoute>,
+        expectedRevision: String?,
+    ): BypassWrite = withContext(Dispatchers.IO) {
         try {
             val payload = buildJsonObject {
                 put(
@@ -123,6 +127,9 @@ class BypassApi(
                         },
                     ),
                 )
+                if (expectedRevision != null) {
+                    put("expected_revision", JsonPrimitive(expectedRevision))
+                }
             }
             val request = Request.Builder()
                 .url("${client.baseUrl}/app/bypass/set")
@@ -162,19 +169,25 @@ class BypassApi(
      * Подсети ответа. Читаем `entries` — он несёт подписи (`label`), — а если
      * сервер его не прислал (старая версия), откатываемся на плоский `routes`.
      * Так клиент работает и с сервером, который ещё не знает о подписях.
+     * Ревизия необязательна: старый сервер её не пришлёт, тогда `revision == null`.
      */
-    private fun parseRoutes(body: String): List<BypassRoute> {
+    private fun parseSnapshot(body: String): BypassSnapshot {
         val root = json.parseToJsonElement(body).jsonObject
         val entries = root["entries"]
-        if (entries != null) {
-            return entries.jsonArray.mapNotNull { entry ->
+        val routes = if (entries != null) {
+            entries.jsonArray.mapNotNull { entry ->
                 val obj = entry.jsonObject
                 val cidr = obj["cidr"]?.stringOrNull()?.let(::parseBypassCidr) ?: return@mapNotNull null
                 cidr.copy(name = obj["label"]?.stringOrNull()?.takeIf { it.isNotBlank() })
             }
+        } else {
+            root["routes"]?.jsonArray.orEmpty()
+                .mapNotNull { it.stringOrNull()?.let(::parseBypassCidr) }
         }
-        return root["routes"]?.jsonArray.orEmpty()
-            .mapNotNull { it.stringOrNull()?.let(::parseBypassCidr) }
+        return BypassSnapshot(
+            routes = routes,
+            revision = root["revision"]?.stringOrNull()?.takeIf { it.isNotBlank() },
+        )
     }
 }
 
@@ -204,6 +217,7 @@ internal fun mapResolveStatus(code: Int): BypassResolve? = when (code) {
 internal fun mapSetStatus(code: Int): BypassWrite? = when (code) {
     400 -> BypassWrite.Invalid
     401 -> BypassWrite.NotAuthorized
+    409 -> BypassWrite.Conflict
     in 200..299 -> null
     else -> BypassWrite.Failed
 }

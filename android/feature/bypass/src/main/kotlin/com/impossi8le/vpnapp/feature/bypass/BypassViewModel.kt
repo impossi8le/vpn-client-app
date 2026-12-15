@@ -19,6 +19,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
+ * Сколько раз пробовать запись списка после 409 `bypass_conflict`.
+ *
+ * Один конфликт — обычная гонка с другим устройством; серия подряд означает,
+ * что список правят непрерывно, и крутиться вечно нельзя.
+ */
+private const val BYPASS_WRITE_ATTEMPTS = 3
+
+/**
  * Состояние экрана «Обходы».
  *
  * Плоская структура, как у [com.impossi8le.vpnapp.feature.account.AccountScreenState]:
@@ -129,11 +137,11 @@ class BypassViewModel(
     }
 
     private suspend fun reloadRoutes() {
-        val routes = control.fetchRoutes()
-        _state.value = if (routes == null) {
+        val snapshot = control.fetchSnapshot()
+        _state.value = if (snapshot == null) {
             _state.value.copy(routesFailed = true)
         } else {
-            _state.value.copy(routes = routes, routesFailed = false)
+            _state.value.copy(routes = snapshot.routes, routesFailed = false)
         }
     }
 
@@ -235,8 +243,9 @@ class BypassViewModel(
             fail("Не удалось разобрать адреса сервисов")
             return
         }
-        val merged = mergeRoutes(control.fetchRoutes().orEmpty(), accumulated)
-        writeAndReload(merged) { "Обход включён: сервисов — ${services.size}" }
+        writeAndReload({ "Обход включён: сервисов — ${services.size}" }) { current ->
+            mergeRoutes(current, accumulated)
+        }
     }
 
     /**
@@ -272,8 +281,9 @@ class BypassViewModel(
                             return@apply
                         }
                         val named = resolved.routes.map { it.copy(name = parsed.name) }
-                        val merged = mergeRoutes(control.fetchRoutes().orEmpty(), named)
-                        writeAndReload(merged) { "Добавлено: ${parsed.name ?: parsed.target}" }
+                        writeAndReload({ "Добавлено: ${parsed.name ?: parsed.target}" }) { current ->
+                            mergeRoutes(current, named)
+                        }
                     }
 
                     BypassResolve.InvalidTarget ->
@@ -294,7 +304,11 @@ class BypassViewModel(
             fail("Список не загружен")
             return
         }
-        apply { writeAndReload(removeRoute(current, route)) { "Удалено: ${route.label()}" } }
+        apply {
+            writeAndReload({ "Удалено: ${route.label()}" }) { fresh ->
+                removeRoute(fresh, route)
+            }
+        }
     }
 
     /**
@@ -322,26 +336,54 @@ class BypassViewModel(
 
     /** Записать и перечитать. [success] даёт текст сообщения о состоявшейся записи. */
     private suspend fun writeAndReload(
-        routes: List<BypassRoute>,
         success: () -> String,
+        transform: (List<BypassRoute>) -> List<BypassRoute>,
     ) {
-        when (val write = control.set(routes)) {
-            is BypassWrite.Applied -> {
-                // Перечитываем с сервера: показываем то, что действительно записано,
-                // а не то, что мы надеялись записать.
-                reloadRoutes()
-                _state.value = _state.value.copy(message = success(), messageError = false)
+        // Правка всегда считается от свежего снимка, а ревизия уезжает на
+        // сервер как expected_revision. Если список успели изменить между
+        // чтением и записью, сервер вернёт 409 и НЕ запишет устаревший список;
+        // перечитываем, заново применяем ту же правку — чужие изменения целы.
+        repeat(BYPASS_WRITE_ATTEMPTS) {
+            val snapshot = control.fetchSnapshot()
+            if (snapshot == null) {
+                _state.value = _state.value.copy(routesFailed = true)
+                fail("Не удалось получить текущие обходы — попробуйте ещё раз")
+                return
             }
+            _state.value = _state.value.copy(routes = snapshot.routes, routesFailed = false)
 
-            BypassWrite.Invalid ->
-                fail("Сервер отверг список — ничего не записано")
+            when (val write = control.set(transform(snapshot.routes), snapshot.revision)) {
+                is BypassWrite.Applied -> {
+                    // Перечитываем с сервера: показываем то, что действительно записано,
+                    // а не то, что мы надеялись записать.
+                    reloadRoutes()
+                    _state.value = _state.value.copy(message = success(), messageError = false)
+                    return
+                }
 
-            // Записи не было: сессия недействительна. Не говорим «повторите» —
-            // повтор будет отвергнут так же. Зовём войти заново.
-            BypassWrite.NotAuthorized -> needSignIn()
+                BypassWrite.Conflict -> Unit
 
-            BypassWrite.Failed -> fail("Не удалось сохранить обходы")
+                BypassWrite.Invalid -> {
+                    fail("Сервер отверг список — ничего не записано")
+                    return
+                }
+
+                // Записи не было: сессия недействительна. Не говорим «повторите» —
+                // повтор будет отвергнут так же. Зовём войти заново.
+                BypassWrite.NotAuthorized -> {
+                    needSignIn()
+                    return
+                }
+
+                BypassWrite.Failed -> {
+                    fail("Не удалось сохранить обходы")
+                    return
+                }
+            }
         }
+
+        reloadRoutes()
+        fail("Список обходов уже изменили — показали актуальный, попробуйте ещё раз")
     }
 
     /** Сообщение о неудаче: тот же [BypassUiState.message], но с тоном предупреждения. */

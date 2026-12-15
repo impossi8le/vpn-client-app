@@ -40,6 +40,16 @@ sealed interface BypassResolve {
 }
 
 /**
+ * Список обходов вместе с ревизией, к которой он относится.
+ *
+ * Ревизия — непрозрачная строка сервера (SHA-256 файла). Её надо вернуть в
+ * [BypassControl.set] как `expectedRevision`: сервер сверит, что между чтением
+ * и записью список не изменили. `null` — сервер старый и ревизию не отдал;
+ * тогда запись идёт без проверки, как раньше.
+ */
+data class BypassSnapshot(val routes: List<BypassRoute>, val revision: String?)
+
+/**
  * Запись списка обходов (`POST /app/bypass/set`). Сервер переписывает файл целиком
  * и отвергает ВЕСЬ запрос, если хоть одна запись негодна, — частичной записи нет,
  * поэтому и исход один на весь список.
@@ -47,6 +57,12 @@ sealed interface BypassResolve {
 sealed interface BypassWrite {
     data class Applied(val count: Int) : BypassWrite
     data object Invalid : BypassWrite
+
+    /**
+     * HTTP 409 `bypass_conflict`: пока клиент думал, список уже изменили.
+     * Запись НЕ состоялась; надо перечитать список и повторить правку.
+     */
+    data object Conflict : BypassWrite
 
     /**
      * HTTP 401 `unauthorized`: сессия недействительна, запись НЕ состоялась.
@@ -69,8 +85,11 @@ sealed interface BypassWrite {
  * чтение отдаёт `null` при сбое, а записи возвращают типизированный исход.
  */
 interface BypassControl {
-    /** Список обходов, действующий сейчас. `null` — прочитать не удалось (не пустой список). */
-    suspend fun fetchRoutes(): List<BypassRoute>?
+    /**
+     * Список обходов, действующий сейчас, и его ревизия.
+     * `null` — прочитать не удалось (не пустой список).
+     */
+    suspend fun fetchSnapshot(): BypassSnapshot?
 
     /** Каталог РФ-сервисов. */
     suspend fun catalog(): BypassCatalog
@@ -85,7 +104,7 @@ interface BypassControl {
      * `#`-комментарий над `route … net_gateway`, и следующее чтение возвращает
      * подпись обратно. Без этого имя жило бы только до перезапуска приложения.
      */
-    suspend fun set(routes: List<BypassRoute>): BypassWrite
+    suspend fun set(routes: List<BypassRoute>, expectedRevision: String? = null): BypassWrite
 }
 
 /**
