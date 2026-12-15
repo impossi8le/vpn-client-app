@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.impossi8le.vpnapp.core.ui.UpdateDownloadState
 import com.impossi8le.vpnapp.core.ui.UpdateUiState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -28,18 +29,20 @@ class ForceUpdateScreenTest {
     private fun setScreen(
         installedVersionName: String = "1.0.5",
         update: UpdateUiState.Available = UpdateUiState.Available(versionCode = 42, required = true),
-        updateProgress: Int? = null,
+        updateDownload: UpdateDownloadState = UpdateDownloadState.Idle,
         updateMessage: String? = null,
         onDownloadUpdate: () -> Unit = {},
+        onInstallUpdate: () -> Unit = {},
         onCheckUpdate: () -> Unit = {},
     ) {
         compose.setContent {
             ForceUpdateScreen(
                 installedVersionName = installedVersionName,
                 update = update,
-                updateProgress = updateProgress,
+                updateDownload = updateDownload,
                 updateMessage = updateMessage,
                 onDownloadUpdate = onDownloadUpdate,
+                onInstallUpdate = onInstallUpdate,
                 onCheckUpdate = onCheckUpdate,
             )
         }
@@ -85,11 +88,54 @@ class ForceUpdateScreenTest {
     @Test
     fun progressIsShownAndButtonStopsClaimingToBeIdle() {
         // Пока идёт закачка, кнопка не должна звать обновлять снова.
-        setScreen(updateProgress = 60)
+        setScreen(updateDownload = UpdateDownloadState.Downloading(60))
 
         compose.onNodeWithText("60%").assertIsDisplayed()
         compose.onNodeWithText("Скачивание…").assertIsDisplayed()
         compose.onNodeWithText("Обновить").assertDoesNotExist()
+    }
+
+    @Test
+    fun readyDownloadOffersInstallInsteadOfAnotherDownload() {
+        // 100% — ещё не установка. После закачки экран обязан показать путь к
+        // установщику, иначе нажатие «Обновить» снова начинает качать APK.
+        var installed = false
+        var downloaded = false
+        setScreen(
+            updateDownload = UpdateDownloadState.Ready,
+            onInstallUpdate = { installed = true },
+            onDownloadUpdate = { downloaded = true },
+        )
+
+        compose.onNodeWithText("Обновление скачано").assertIsDisplayed()
+        compose.onNodeWithTag(FORCE_UPDATE_INSTALL_TAG).performClick()
+
+        assertEquals(true, installed)
+        assertEquals(false, downloaded)
+        compose.onNodeWithText("Установить").assertIsDisplayed()
+        compose.onNodeWithText("Обновить").assertDoesNotExist()
+    }
+
+    @Test
+    fun pausedDownloadOffersContinue() {
+        var downloaded = false
+        setScreen(
+            updateDownload = UpdateDownloadState.Paused(42),
+            onDownloadUpdate = { downloaded = true },
+        )
+
+        compose.onNodeWithText("Продолжить").assertIsDisplayed()
+        compose.onNodeWithTag(FORCE_UPDATE_TAG).performClick()
+        assertEquals(true, downloaded)
+    }
+
+    @Test
+    fun failedDownloadShowsItsReasonAndRetry() {
+        setScreen(updateDownload = UpdateDownloadState.Failed("скачивание не удалось"))
+
+        compose.onNodeWithText("скачивание не удалось").assertIsDisplayed()
+        compose.onNodeWithText("Обновить").assertIsDisplayed()
+        compose.onNodeWithTag(FORCE_UPDATE_INSTALL_TAG).assertDoesNotExist()
     }
 
     @Test

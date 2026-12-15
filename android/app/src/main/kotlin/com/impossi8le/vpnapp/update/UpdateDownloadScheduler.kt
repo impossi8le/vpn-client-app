@@ -84,9 +84,31 @@ object UpdateDownloadScheduler {
         WorkManager.getInstance(context)
             .getWorkInfosForUniqueWorkFlow(ApkDownloadWorker.UNIQUE_NAME)
             .map { infos ->
-                val info = infos.firstOrNull() ?: return@map UpdateDownloadState.Idle
-                toState(info.state, info.progress.getInt(ApkDownloadWorker.KEY_PERCENT, 0))
+                toState(
+                    infos.map {
+                        it.state to it.progress.getInt(ApkDownloadWorker.KEY_PERCENT, 0)
+                    },
+                )
             }
+
+    /**
+     * Выбор состояния среди всех работ с одним unique-именем.
+     *
+     * После [ExistingWorkPolicy.REPLACE] в списке остаются и старые SUCCEEDED /
+     * CANCELLED, а порядок списка WorkManager не гарантирует. Если брать
+     * `firstOrNull()`, повторная закачка может выглядеть как старая готовая или
+     * отменённая: прогресса нет, и человек жмёт «Обновить» снова. Активная
+     * работа важнее завершённой, поэтому сначала RUNNING/ENQUEUED, затем
+     * SUCCEEDED, затем FAILED.
+     */
+    fun toState(infos: List<Pair<WorkInfo.State, Int>>): UpdateDownloadState {
+        val chosen = infos.firstOrNull { it.first == WorkInfo.State.RUNNING }
+            ?: infos.firstOrNull { it.first == WorkInfo.State.ENQUEUED }
+            ?: infos.firstOrNull { it.first == WorkInfo.State.SUCCEEDED }
+            ?: infos.firstOrNull { it.first == WorkInfo.State.FAILED }
+            ?: return UpdateDownloadState.Idle
+        return toState(chosen.first, chosen.second)
+    }
 
     /**
      * Перевод состояния работы в состояние экрана — чистой функцией.

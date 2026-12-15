@@ -88,6 +88,7 @@ import com.impossi8le.vpnapp.update.UpdateChecker
 import com.impossi8le.vpnapp.update.UpdateDownloadScheduler
 import com.impossi8le.vpnapp.update.UpdateVerdictStore
 import com.impossi8le.vpnapp.update.restoredUpdateState
+import com.impossi8le.vpnapp.update.updateCacheKeepVersions
 import com.impossi8le.vpnapp.vpnservice.VpnTunnelService
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -881,12 +882,10 @@ private fun VpnApp(loginDeepLinkUri: String?, onLoginDeepLinkConsumed: () -> Uni
     // не находила файл. Эффект перезапускается, когда проверка узнала версию, —
     // тогда-то её и добавляем в список нужных.
     LaunchedEffect(updateState) {
-        val offered = (updateState as? UpdateUiState.Available)?.versionCode
-        if (offered != null) {
-            apkDownloader.clearStale(BuildConfig.VERSION_CODE, offered)
-        } else {
-            apkDownloader.clearStale(BuildConfig.VERSION_CODE)
-        }
+        // Checking/Failed не повод стирать скачанное: «проверить снова» после
+        // загрузки раньше удаляло готовый APK и уносило с экрана «Установить».
+        val keep = updateCacheKeepVersions(updateState, BuildConfig.VERSION_CODE) ?: return@LaunchedEffect
+        apkDownloader.clearStale(*keep.toIntArray())
     }
 
     val updateProgress = (downloadState as? UpdateDownloadState.Downloading)?.percent

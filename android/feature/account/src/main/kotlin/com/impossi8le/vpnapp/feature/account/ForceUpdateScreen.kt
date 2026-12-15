@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.impossi8le.vpnapp.core.ui.SectionLabel
 import com.impossi8le.vpnapp.core.ui.Tone
+import com.impossi8le.vpnapp.core.ui.UpdateDownloadState
 import com.impossi8le.vpnapp.core.ui.UpdateUiState
 import com.impossi8le.vpnapp.core.ui.VpnCard
 import com.impossi8le.vpnapp.core.ui.VpnColors
@@ -24,6 +25,46 @@ import com.impossi8le.vpnapp.core.ui.VpnRow
 
 const val FORCE_UPDATE_TAG = "force_update"
 const val FORCE_UPDATE_RECHECK_TAG = "force_update_recheck"
+const val FORCE_UPDATE_INSTALL_TAG = "force_update_install"
+
+enum class ForceUpdateButtonAction { Download, Install }
+
+data class ForceUpdateButtonState(
+    val label: String,
+    val action: ForceUpdateButtonAction?,
+    val enabled: Boolean,
+)
+
+/**
+ * Главная кнопка по состоянию загрузки. Вынесено из Compose, чтобы проверить
+ * JVM-тестом главное правило: после [UpdateDownloadState.Ready] нужна установка,
+ * а не повторная загрузка того же APK. Пока файл качается, кнопка не должна
+ * запускать вторую загрузку.
+ */
+fun forceUpdateButtonState(download: UpdateDownloadState): ForceUpdateButtonState =
+    when (download) {
+        UpdateDownloadState.Idle,
+        is UpdateDownloadState.Failed -> ForceUpdateButtonState(
+            label = "Обновить",
+            action = ForceUpdateButtonAction.Download,
+            enabled = true,
+        )
+        is UpdateDownloadState.Downloading -> ForceUpdateButtonState(
+            label = "Скачивание…",
+            action = null,
+            enabled = false,
+        )
+        is UpdateDownloadState.Paused -> ForceUpdateButtonState(
+            label = "Продолжить",
+            action = ForceUpdateButtonAction.Download,
+            enabled = true,
+        )
+        UpdateDownloadState.Ready -> ForceUpdateButtonState(
+            label = "Установить",
+            action = ForceUpdateButtonAction.Install,
+            enabled = true,
+        )
+    }
 
 /**
  * Экран, который нельзя обойти: сборка ниже поддерживаемой.
@@ -40,9 +81,10 @@ const val FORCE_UPDATE_RECHECK_TAG = "force_update_recheck"
 fun ForceUpdateScreen(
     installedVersionName: String,
     update: UpdateUiState.Available,
-    updateProgress: Int?,
+    updateDownload: UpdateDownloadState,
     updateMessage: String?,
     onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onCheckUpdate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -81,30 +123,57 @@ fun ForceUpdateScreen(
             }
         }
 
-        if (updateProgress != null) {
+        val progress = when (updateDownload) {
+            is UpdateDownloadState.Downloading -> updateDownload.percent
+            is UpdateDownloadState.Paused -> updateDownload.percent
+            else -> null
+        }
+        if (progress != null) {
             Spacer(modifier = Modifier.height(14.dp))
             VpnRow(
                 key = "Скачивание обновления",
-                value = "$updateProgress%",
+                value = "$progress%",
+                valueMono = true,
+            )
+        }
+
+        if (updateDownload is UpdateDownloadState.Ready) {
+            Spacer(modifier = Modifier.height(14.dp))
+            VpnRow(
+                key = "Обновление",
+                value = "скачано",
                 valueMono = true,
             )
         }
 
         // Причина отказа — рядом с кнопкой, а не вместо неё: повторить попытку
         // пользователь должен мочь, не перезапуская приложение.
-        if (updateMessage != null && updateProgress == null) {
+        val notice = updateMessage ?: (updateDownload as? UpdateDownloadState.Failed)?.reason
+        if (notice != null) {
             Spacer(modifier = Modifier.height(14.dp))
-            VpnNotice(text = updateMessage, tone = Tone.Warning, testTag = FORCE_UPDATE_TAG)
+            VpnNotice(text = notice, tone = Tone.Warning, testTag = FORCE_UPDATE_TAG)
         }
 
         Spacer(modifier = Modifier.height(18.dp))
 
         SectionLabel(text = "Обновление")
 
+        val button = forceUpdateButtonState(updateDownload)
         VpnPrimaryButton(
-            text = if (updateProgress != null) "Скачивание…" else "Обновить",
-            onClick = onDownloadUpdate,
-            testTag = FORCE_UPDATE_TAG,
+            text = button.label,
+            onClick = {
+                when (button.action) {
+                    ForceUpdateButtonAction.Download -> onDownloadUpdate()
+                    ForceUpdateButtonAction.Install -> onInstallUpdate()
+                    null -> Unit
+                }
+            },
+            enabled = button.enabled,
+            testTag = if (button.action == ForceUpdateButtonAction.Install) {
+                FORCE_UPDATE_INSTALL_TAG
+            } else {
+                FORCE_UPDATE_TAG
+            },
         )
 
         Spacer(modifier = Modifier.height(10.dp))

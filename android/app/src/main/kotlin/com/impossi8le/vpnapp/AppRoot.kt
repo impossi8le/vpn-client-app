@@ -199,15 +199,13 @@ fun AppRoot(
         ForceUpdateScreen(
             installedVersionName = state.build.versionName,
             update = forced,
-            // Экран принудительного обновления ждёт процент или `null`; пауза для
-            // него не отличается от идущей закачки — уйти с него всё равно нельзя.
-            updateProgress = when (val d = state.updateDownload) {
-                is UpdateDownloadState.Downloading -> d.percent
-                is UpdateDownloadState.Paused -> d.percent
-                else -> null
-            },
+            // Полное состояние загрузки, а не только процент: после `Ready`
+            // нужна кнопка «Установить». Без неё скачивание доходило до 100%,
+            // но путь к установщику терялся — экран снова предлагал «Обновить».
+            updateDownload = state.updateDownload,
             updateMessage = state.updateMessage,
             onDownloadUpdate = { onIntent(AppIntent.DownloadUpdate) },
+            onInstallUpdate = { onIntent(AppIntent.InstallDownloadedUpdate) },
             onCheckUpdate = { onIntent(AppIntent.CheckForUpdate) },
         )
         return

@@ -58,4 +58,34 @@ class UpdateDownloadSchedulerTest {
             UpdateDownloadScheduler.toState(WorkInfo.State.CANCELLED, 50),
         )
     }
+    @Test
+    fun `повторная закачка не маскируется старым SUCCEEDED`() {
+        // После REPLACE в одном unique name остаются обе работы; порядок списка
+        // не гарантирован. Активная загрузка обязана победить старую готовую.
+        val states = listOf(
+            WorkInfo.State.SUCCEEDED to 100,
+            WorkInfo.State.RUNNING to 15,
+        )
+
+        assertEquals(UpdateDownloadState.Downloading(15), UpdateDownloadScheduler.toState(states))
+        assertEquals(
+            UpdateDownloadState.Downloading(15),
+            UpdateDownloadScheduler.toState(states.reversed()),
+        )
+    }
+
+    @Test
+    fun `старая CANCELLED не маскирует новую успешную загрузку`() {
+        val states = listOf(
+            WorkInfo.State.CANCELLED to 0,
+            WorkInfo.State.SUCCEEDED to 100,
+        )
+
+        assertEquals(UpdateDownloadState.Ready, UpdateDownloadScheduler.toState(states))
+    }
+
+    @Test
+    fun `пустой список работ даёт Idle`() {
+        assertEquals(UpdateDownloadState.Idle, UpdateDownloadScheduler.toState(emptyList()))
+    }
 }
