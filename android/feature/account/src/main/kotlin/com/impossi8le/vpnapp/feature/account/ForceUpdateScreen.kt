@@ -139,11 +139,7 @@ fun ForceUpdateScreen(
 
         if (updateDownload is UpdateDownloadState.Ready) {
             Spacer(modifier = Modifier.height(14.dp))
-            VpnRow(
-                key = "Обновление",
-                value = "скачано",
-                valueMono = true,
-            )
+            VpnRow(key = "Обновление скачано")
         }
 
         // Причина отказа — рядом с кнопкой, а не вместо неё: повторить попытку
