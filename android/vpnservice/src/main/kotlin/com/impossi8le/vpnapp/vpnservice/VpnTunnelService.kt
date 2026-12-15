@@ -283,21 +283,49 @@ class VpnTunnelService : VpnService() {
     private val transportNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             if (isVpn(network)) return
-            physicalNetworks.add(network)
+            // Тот же network может прийти повторно: его onAvailable не должен
+            // каждый раз считаться новой сменой сети и слать reconnect.
+            if (!physicalNetworks.add(network)) return
             physicalNetworkCount = physicalNetworks.size
+            logBuffer.add("Сеть доступна: ${networkLabel(network)}; физических — $physicalNetworkCount")
             onTransportNetworkAvailable()
         }
 
         override fun onLost(network: Network) {
             if (!physicalNetworks.remove(network)) return
             physicalNetworkCount = physicalNetworks.size
+            logBuffer.add("Сеть пропала: ${networkLabel(network)}; физических — $physicalNetworkCount")
             if (physicalNetworkCount == 0) onTransportNetworkLost() else onTransportNetworkMoved()
         }
     }
 
-    private fun isVpn(network: Network): Boolean =
-        connectivity.getNetworkCapabilities(network)
-            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    /**
+     * VPN-сеть не физическая и не должна считаться сменой пути транспорта.
+     *
+     * Если система не отдала capabilities, тоже считаем сеть неподходящей:
+     * принять VPN за физическую опаснее, чем пропустить одно событие (ядро
+     * всё равно подскажет о мёртвом сокете).
+     */
+    private fun isVpn(network: Network): Boolean {
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return true
+        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+    }
+
+    /** Короткое описание сети для журнала: транспорт и интернет-способность. */
+    private fun networkLabel(network: Network): String {
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return "capabilities=null"
+        val transports = buildList {
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("wifi")
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("cell")
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("eth")
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) add("bt")
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("vpn")
+        }.joinToString("+").ifEmpty { "other" }
+        val internet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val notVpn = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        return "$transports/internet=$internet/notVpn=$notVpn"
+    }
 
     /**
      * Физическая сеть появилась (в том числе после полного отсутствия).
@@ -474,6 +502,10 @@ class VpnTunnelService : VpnService() {
         runCatching {
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                // Без NOT_VPN запрос совпадает и с нашей VPN-сетью. Тогда её
+                // onAvailable/onLost раздувают physicalNetworks и вызывают
+                // повторный reconnect сразу после каждого CONNECTED (отчёт 15.12).
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             connectivity.registerNetworkCallback(
                 request,
@@ -784,9 +816,12 @@ class VpnTunnelService : VpnService() {
                 // Транспорт снова живой: снимаем паузу и ожидание сети, иначе
                 // следующая смена сети не переподключит сессию (issue #58).
                 synchronized(transportLock) {
-                    transportRecovery = transportRecovery.copy(
-                        paused = false,
-                        lostAtMillis = null,
+                    // Не только снять паузу, но и заново открыть окно debounce:
+                    // сетевые колбэки в ответ на этот самый CONNECTED не должны
+                    // немедленно просить ещё один reconnect (бесконечный цикл).
+                    transportRecovery = TransportRecoveryPolicy.onConnected(
+                        transportRecovery,
+                        SystemClock.elapsedRealtime(),
                     )
                 }
                 notifyState(SystemState.ESTABLISHED)

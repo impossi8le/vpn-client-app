@@ -2,6 +2,7 @@ package com.impossi8le.vpnapp.domain.tunnel
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -127,5 +128,25 @@ class TransportRecoveryPolicyTest {
 
         assertEquals(TransportAction.None, out.action)
         assertTrue(out.state.paused)
+    }
+
+    @Test
+    fun `CONNECTED снимает паузу и глушит сетевое эхо своим окном debounce`() {
+        val connected = TransportRecoveryPolicy.onConnected(
+            TransportRecoveryState(paused = true, lostAtMillis = 1_000L),
+            nowMillis = 50_000L,
+        )
+
+        assertFalse(connected.paused)
+        assertNull(connected.lostAtMillis)
+        val echo = TransportRecoveryPolicy.onNetworkMoved(connected, nowMillis = 50_100L)
+        assertEquals(TransportAction.None, echo.action, "сразу после CONNECTED reconnect не нужен")
+        assertTrue(echo.state.lastReconnectAtMillis == 50_000L, "отсчёт окна начинается с CONNECTED")
+
+        val later = TransportRecoveryPolicy.onNetworkMoved(
+            connected,
+            nowMillis = 50_000L + TransportRecoveryPolicy.RECONNECT_DEBOUNCE_MILLIS,
+        )
+        assertEquals(TransportAction.Reconnect, later.action, "после окна реальная смена сети снова сработает")
     }
 }

@@ -12,7 +12,7 @@ package com.impossi8le.vpnapp.domain.tunnel
 data class TransportRecoveryState(
     /** Транспорт приостановлен, потому что сети нет вовсе. */
     val paused: Boolean = false,
-    /** Когда последний раз просили ядро переподключиться. */
+    /** Когда последний раз просили ядро переподключиться или подтвердили CONNECTED. */
     val lastReconnectAtMillis: Long? = null,
     /** Когда пропала последняя физическая сеть. */
     val lostAtMillis: Long? = null,
@@ -102,6 +102,22 @@ object TransportRecoveryPolicy {
             state = cleared.copy(lastReconnectAtMillis = nowMillis),
         )
     }
+
+    /**
+     * Ядро сообщило CONNECTED: соединение снова живо.
+     *
+     * Это снимает паузу и НАЧИНАЕТ ОКНО DEBOUNCE ЗАНОВО. Сетевые колбэки
+     * приходят в ответ на наше же переподключение (в отчёте 15.12.2026 —
+     * сразу после каждого CONNECTED). Если отсчёт не возобновить, такой эхо-
+     * колбэк снова просит reconnect, и получается бесконечный цикл
+     * CONNECTED → «сеть сменилась» → RECONNECTING → CONNECTED.
+     */
+    fun onConnected(state: TransportRecoveryState, nowMillis: Long): TransportRecoveryState =
+        state.copy(
+            paused = false,
+            lostAtMillis = null,
+            lastReconnectAtMillis = nowMillis,
+        )
 
     /** Одна из физических сетей пропала, но другая ещё есть. */
     fun onNetworkMoved(
