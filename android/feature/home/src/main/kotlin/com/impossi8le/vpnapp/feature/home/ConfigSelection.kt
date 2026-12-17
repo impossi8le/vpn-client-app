@@ -18,6 +18,14 @@ package com.impossi8le.vpnapp.feature.home
  * возвращается. Автовыбор обязан срабатывать только на пустом выборе: иначе
  * после перезапуска пользователь получил бы не своё подключение, а чужое.
  *
+ * **Сохранённый выбор не перебивается, пока он есть в списке.** Если
+ * [currentId] присутствует среди [candidates], возвращается именно он. Но
+ * когда строка исчезла (например, сервер перевыпустил ключ и старый id больше
+ * не приходит), возвращать его нельзя: на экране не было бы выбранной строки,
+ * а «Подключить» готовил бы профиль исчезнувшего id и получал 404
+ * «конфиг больше не доступен». Тогда срабатывает обычный автовыбор первого
+ * живого подключения.
+ *
  * **Мёртвое не выделяется.** [ConfigRowStatus.Expired] значит «подписка
  * кончилась» — подсветить такую строку значило бы обещать работу, которой не
  * будет. Если живых нет вовсе, возвращается `null`: честное «выбирать нечего».
@@ -26,6 +34,6 @@ package com.impossi8le.vpnapp.feature.home
  * детерминирован и не требует Android.
  */
 fun pickDefaultConfigId(candidates: List<ConfigRowState>, currentId: String?): String? {
-    if (currentId != null) return currentId
+    if (currentId != null && candidates.any { it.id == currentId }) return currentId
     return candidates.firstOrNull { it.status != ConfigRowStatus.Expired }?.id
 }

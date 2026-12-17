@@ -9,7 +9,9 @@ import org.junit.jupiter.api.Test
  *
  * Защищается три вещи, каждая — из разбора ложных состояний:
  * 1. Сохранённый выбор НЕ перебивается автовыбором (иначе после перезапуска
- *    пользователь получил бы не своё подключение).
+ *    пользователь получил бы не своё подключение), пока он есть в списке.
+ *    Если же строки с этим id больше нет (сервер перевыпустил ключ),
+ *    автовыбор обязан взять первое живое подключение, а не мёртвый id.
  * 2. На пустом списке и на «всё истекло» не выделяется ничего: подсветить
  *    мёртвое значило бы обещать работу, которой не будет.
  * 3. «Первый» — это первый в порядке сервера, а не самый свежий по сроку.
@@ -50,6 +52,30 @@ class ConfigSelectionTest {
         val candidates = listOf(expired("nl-ams-1"), expired("de-fra-1"))
 
         assertNull(pickDefaultConfigId(candidates, currentId = null))
+    }
+
+    @Test
+    fun `исчезнувший из списка выбор заменяется первым живым`() {
+        // Сервер перевыпустил ключ: старого id в /me больше нет, пришёл новый.
+        // Возвращать старый id нельзя — иначе Connect пойдёт готовить профиль
+        // исчезнувшего конфига и получит 404.
+        val candidates = listOf(available("ge-fra-1"), available("nl-ams-1"))
+
+        assertEquals("ge-fra-1", pickDefaultConfigId(candidates, currentId = "usa-old-1"))
+    }
+
+    @Test
+    fun `исчезнувший выбор не мешает пропустить истёкшие строки`() {
+        val candidates = listOf(expired("nl-ams-1"), available("ge-fra-1"))
+
+        assertEquals("ge-fra-1", pickDefaultConfigId(candidates, currentId = "usa-old-1"))
+    }
+
+    @Test
+    fun `исчезнувший выбор и все строки истекли — ничего не выделяется`() {
+        val candidates = listOf(expired("nl-ams-1"))
+
+        assertNull(pickDefaultConfigId(candidates, currentId = "usa-old-1"))
     }
 
     @Test
