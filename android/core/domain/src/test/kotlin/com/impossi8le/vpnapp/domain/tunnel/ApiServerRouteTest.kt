@@ -74,4 +74,19 @@ class ApiServerRouteTest {
     fun `октеты вне 0-255 не принимаются`() {
         assertNull(apiServerRouteOf("https://999-1-1-1.sslip.io/api"), "999 — не октет")
     }
+
+    @Test
+    fun `utiliocc после переезда тоже даёт адрес API и префикс 32`() {
+        val route = apiServerRouteOf("https://utilio.cc/api/android/v1")
+
+        assertEquals("193.233.245.95", route?.network)
+        assertEquals(32, route?.prefixLength)
+        assertEquals("193.233.245.95", apiServerIpOf("https://utilio.cc/api/android/v1"))
+    }
+
+    @Test
+    fun `поддомен utiliocc не принимается как наш API`() {
+        // Точное сравнение хоста: исключать из туннеля чужой поддомен нельзя.
+        assertNull(apiServerRouteOf("https://evil.utilio.cc/api/android/v1"))
+    }
 }

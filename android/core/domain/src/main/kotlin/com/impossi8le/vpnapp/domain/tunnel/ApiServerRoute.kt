@@ -9,10 +9,12 @@ package com.impossi8le.vpnapp.domain.tunnel
  * тихое — метрики и отчёты об ошибках не доходят вообще, причём ровно тогда,
  * когда они нужнее всего: когда что-то сломалось и туннель поднят.
  *
- * **Почему разбор имени, а не константа.** `sslip.io` кодирует адрес в самом
- * имени: `194-87-252-181.sslip.io` → `194.87.252.181`. При переезде сервера
- * меняется только `API_BASE_URL`, а исключение поедет за ним само. Константу
- * пришлось бы править в двух местах и однажды забыть во втором.
+ * **Как понимаем адрес.** `sslip.io` кодирует IP в имени:
+ * `194-87-252-181.sslip.io` → `194.87.252.181` (старые сборки/legacy-путь).
+ * После переезда 2026-12-17 API живёт на обычном домене `utilio.cc`, IPv4 из
+ * имени не следует, поэтому для него адрес задан парой констант
+ * [API_SERVER_HOST]/[API_SERVER_IP]. При переезде сервера её нужно обновить.
+ * Чужой домен по-прежнему не угадывается.
  *
  * **Почему `null`, а не догадка.** Обычный домен (`vpnbotfree.ru`) адреса не
  * содержит, а резолвить здесь негде — функция чистая и в тесте не должна ходить
@@ -24,8 +26,25 @@ package com.impossi8le.vpnapp.domain.tunnel
  */
 fun apiServerRouteOf(baseUrl: String): BypassRoute? {
     val host = hostOf(baseUrl) ?: return null
-    val ip = ipFromSslipHost(host) ?: return null
+    val ip = apiServerIpForHost(host) ?: return null
     return BypassRoute(network = ip, prefixLength = 32, name = API_SERVER_LABEL)
+}
+
+/**
+ * Домен API после переезда с sslip.io (2026-12-17).
+ *
+ * Обычный домен IPv4 не содержит, поэтому адрес для исключения из туннеля
+ * задан рядом явно. Это ровно тот же публичный адрес, на который указывает
+ * utilio.cc; при переезде сервера константу нужно обновить вместе с DNS.
+ */
+const val API_SERVER_HOST = "utilio.cc"
+
+/** IPv4 API-сервера для [API_SERVER_HOST]. Публичный адрес, не секрет. */
+const val API_SERVER_IP = "193.233.245.95"
+
+private fun apiServerIpForHost(host: String): String? {
+    if (host.equals(API_SERVER_HOST, ignoreCase = true)) return API_SERVER_IP
+    return ipFromSslipHost(host)
 }
 
 /**
@@ -43,7 +62,7 @@ fun apiServerRouteOf(baseUrl: String): BypassRoute? {
  */
 fun apiServerIpOf(baseUrl: String): String? {
     val host = hostOf(baseUrl) ?: return null
-    return ipFromSslipHost(host)
+    return apiServerIpForHost(host)
 }
 
 /** Подпись записи: пользователь должен понимать, что это за строка в списке. */

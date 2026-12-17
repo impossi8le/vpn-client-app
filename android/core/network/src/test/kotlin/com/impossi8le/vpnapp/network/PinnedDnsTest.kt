@@ -102,4 +102,14 @@ class PinnedDnsTest {
 
         assertEquals("10.20.30.40", dns.lookup("10-20-30-40.sslip.io").first().hostAddress)
     }
+
+    @Test
+    fun `utiliocc резолвится в адрес API без запроса к DNS`() {
+        // После переезда домен не кодирует IP — адрес задан константой в
+        // domain.tunnel (рядом с apiServerRouteOf), PinnedDns её переиспользует.
+        val dns = PinnedDns("https://utilio.cc/api/android/v1", forbidden)
+
+        assertEquals("193.233.245.95", dns.lookup("utilio.cc").first().hostAddress)
+        assertEquals("193.233.245.95", dns.lookup("UTILIO.CC").first().hostAddress)
+    }
 }
