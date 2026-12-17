@@ -1,11 +1,10 @@
 package com.impossi8le.vpnapp.feature.home
 
 /**
- * Что выделить в списке подключений, когда выбора ещё нет.
+ * Что выделить в списке подключений.
  *
  * На чистой установке `selectedConfigId` пуст, и список показывался без единой
- * выделенной строки: непонятно ни что работает, ни с чем подключаться. Функция
- * закрывает ровно этот случай и ничего больше.
+ * выделенной строки: непонятно ни что работает, ни с чем подключаться.
  *
  * **«Первый» — это порядок сервера, а не свежесть.** `toRowStates` сохраняет
  * порядок ответа `/me` намеренно, и сортировка здесь была бы вторым мнением о
@@ -13,10 +12,6 @@ package com.impossi8le.vpnapp.feature.home
  * а «выбрать то, что истекает позже» не то же самое, что «выбрать то, что
  * первым предложил сервер»: при равных подписках это произвольная перестановка.
  * Поэтому берём первый подходящий как он лежит.
- *
- * **Сохранённый выбор не перебивается.** Если [currentId] не `null` — он и
- * возвращается. Автовыбор обязан срабатывать только на пустом выборе: иначе
- * после перезапуска пользователь получил бы не своё подключение, а чужое.
  *
  * **Сохранённый выбор не перебивается, пока он есть в списке.** Если
  * [currentId] присутствует среди [candidates], возвращается именно он. Но
@@ -36,4 +31,23 @@ package com.impossi8le.vpnapp.feature.home
 fun pickDefaultConfigId(candidates: List<ConfigRowState>, currentId: String?): String? {
     if (currentId != null && candidates.any { it.id == currentId }) return currentId
     return candidates.firstOrNull { it.status != ConfigRowStatus.Expired }?.id
+}
+
+/**
+ * Какой из сохранённых id ещё существует в списке.
+ *
+ * Сначала выбор пользователя ([selectedId]): пока строка есть в [candidates],
+ * автовыбор не вправе её перебить. Если выбранный id исчез (сервер
+ * перевыпустил ключ), пробуем профиль на диске ([persistedId]) — он тоже
+ * подходит, только когда есть в списке. `null` значит «оба id протухли», и
+ * [pickDefaultConfigId] возьмёт первый живой.
+ */
+fun pickCurrentConfigId(
+    candidates: List<ConfigRowState>,
+    selectedId: String?,
+    persistedId: String?,
+): String? {
+    if (selectedId != null && candidates.any { it.id == selectedId }) return selectedId
+    if (persistedId != null && candidates.any { it.id == persistedId }) return persistedId
+    return null
 }

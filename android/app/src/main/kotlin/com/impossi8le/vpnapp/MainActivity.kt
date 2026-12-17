@@ -64,6 +64,7 @@ import com.impossi8le.vpnapp.feature.home.ConfigRowStatus
 import com.impossi8le.vpnapp.feature.home.ConfigTapRouting
 import com.impossi8le.vpnapp.feature.home.hasLiveConnection
 import com.impossi8le.vpnapp.feature.home.pickDefaultConfigId
+import com.impossi8le.vpnapp.feature.home.pickCurrentConfigId
 import com.impossi8le.vpnapp.feature.home.routeConfigTap
 import com.impossi8le.vpnapp.feature.home.StatusAction
 import com.impossi8le.vpnapp.feature.home.SwitchCountrySheet
@@ -1065,17 +1066,18 @@ private fun VpnApp(
     // (сервер перевыпустил ключ), функция выбирает первый живой — иначе на
     // экране не было бы выбранной строки, а «Подключить» шёл бы в 404.
     //
-    // **Первым кандидатом — профиль, который уже стоит.** Если в файле есть
-    // сохранённый профиль, выделение обязано указать на него, а не на первую
-    // строку списка: иначе показанное «выбрано» разойдётся с тем, что реально
-    // поднято. Профиль берём только если он ЕСТЬ в списке: отсутствующий
-    // persistedId не нарисуется, а автовыбор всё равно возьмёт первый живой.
-    // `currentMeta()` читает файл, поэтому — в эффекте, а не в композиции.
+    // **Вторым кандидатом — профиль, который уже стоит.** Если выбранный
+    // пользователем id исчез, выделение обязано указать на профиль из файла:
+    // иначе показанное «выбрано» разойдётся с тем, что реально поднято. И он
+    // годится только если ЕСТЬ в списке. Если же нет обоих id, автовыбор берёт
+    // первый живой. `currentMeta()` читает файл, поэтому — в эффекте, а не в
+    // композиции.
     LaunchedEffect(configs) {
         val persistedId = graph.configManager.currentMeta()?.configId
-            ?.takeIf { id -> configs.any { it.id == id } }
-        pickDefaultConfigId(configs, selectedConfigId ?: persistedId)
-            ?.let { selectedConfigId = it }
+        selectedConfigId = pickDefaultConfigId(
+            configs,
+            pickCurrentConfigId(configs, selectedConfigId, persistedId),
+        )
     }
 
     // Имя работающего подключения — честный источник — метаданные установленного

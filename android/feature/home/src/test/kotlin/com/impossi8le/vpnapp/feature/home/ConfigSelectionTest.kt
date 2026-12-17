@@ -79,6 +79,41 @@ class ConfigSelectionTest {
     }
 
     @Test
+    fun `исчезнувший selected уступает persisted профилю из списка`() {
+        // После пересоздания Activity пользовательский выбор мог остаться
+        // старым, а на диске лежит другой живой профиль. Автовыбор не должен
+        // молча уводить на первый по порядку сервера.
+        val candidates = listOf(available("nl-ams-1"), available("de-fra-1"))
+
+        val currentId = pickCurrentConfigId(candidates, selectedId = "usa-old-1", persistedId = "de-fra-1")
+        assertEquals("de-fra-1", pickDefaultConfigId(candidates, currentId))
+    }
+
+    @Test
+    fun `живой selected важнее persisted`() {
+        val candidates = listOf(available("nl-ams-1"), available("de-fra-1"))
+
+        assertEquals(
+            "de-fra-1",
+            pickCurrentConfigId(candidates, selectedId = "de-fra-1", persistedId = "nl-ams-1"),
+        )
+    }
+
+    @Test
+    fun `оба сохранённых id исчезли — current пуст`() {
+        val candidates = listOf(available("de-fra-1"))
+
+        assertNull(pickCurrentConfigId(candidates, selectedId = "usa-old-1", persistedId = "nl-old-1"))
+        val currentId = pickCurrentConfigId(candidates, selectedId = "usa-old-1", persistedId = "nl-old-1")
+        assertEquals("de-fra-1", pickDefaultConfigId(candidates, currentId))
+    }
+
+    @Test
+    fun `исчезнувший выбор в пустом списке — null`() {
+        assertNull(pickDefaultConfigId(emptyList(), currentId = "usa-old-1"))
+    }
+
+    @Test
     fun `пустой список — ничего не выделяется`() {
         assertNull(pickDefaultConfigId(emptyList(), currentId = null))
     }
