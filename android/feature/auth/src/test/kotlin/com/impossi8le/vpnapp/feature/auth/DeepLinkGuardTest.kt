@@ -136,9 +136,10 @@ class DeepLinkGuardTest {
     }
 
     @Test
-    fun `билет из HTTPS App Link принимается с доменом и www`() {
+    fun `билет из HTTPS App Link принимается только с проверяемым доменом`() {
         assertEquals(ticket, DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$ticket"))
-        assertEquals(ticket, DeepLinkGuard.handoffTicketFrom("https://www.utilio.cc/a/$ticket"))
+        // www.utilio.cc не резолвится и не отдаёт assetlinks — хост не принимаем.
+        assertNull(DeepLinkGuard.handoffTicketFrom("https://www.utilio.cc/a/$ticket"))
     }
 
     @Test

@@ -92,7 +92,6 @@ object DeepLinkGuard {
 
     /** Домен HTTPS-ссылки (App Link): `https://utilio.cc/a/<token>`. */
     const val HANDOFF_HTTPS_HOST = "utilio.cc"
-    private const val HANDOFF_HTTPS_HOST_WWW = "www.utilio.cc"
     private const val HANDOFF_HTTPS_PATH_PREFIX = "/a/"
 
     /** Имя параметра с билетом в кастомной схеме. */
@@ -109,7 +108,8 @@ object DeepLinkGuard {
      *
      * Принимаются ровно два вида:
      *  - `vpnapp://handoff?ticket=<token>` (доп. параметры запроса не мешают);
-     *  - `https://utilio.cc/a/<token>` (и тот же адрес с `www.`, как в манифесте).
+     *  - `https://utilio.cc/a/<token>` — ровно этот хост: `www.utilio.cc` не резолвится, а
+     *    непроверяемый хост в манифесте сорвал бы autoVerify всего фильтра.
      *
      * Всё остальное отбрасывается: чужая схема или хост, другой путь, порт или
      * userinfo в authority, лишние сегменты пути, query/fragment у HTTPS-ссылки
@@ -146,7 +146,7 @@ object DeepLinkGuard {
         if (authorityEnd <= 0) return null
         val authority = afterScheme.substring(0, authorityEnd)
         // Точное сравнение: без порта, userinfo, заглавных букв и поддоменов.
-        if (authority != HANDOFF_HTTPS_HOST && authority != HANDOFF_HTTPS_HOST_WWW) return null
+        if (authority != HANDOFF_HTTPS_HOST) return null
 
         val remainder = afterScheme.substring(authorityEnd)
         // Query и fragment у App Link не ожидаются — отвергаем, а не угадываем.

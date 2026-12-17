@@ -145,7 +145,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="utilio.cc" android:pathPrefix="/a/" />
-                <data android:scheme="https" android:host="www.utilio.cc" android:pathPrefix="/a/" />
             </intent-filter>
         </activity>
 
