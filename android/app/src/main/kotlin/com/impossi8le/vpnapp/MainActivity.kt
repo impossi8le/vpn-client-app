@@ -874,7 +874,9 @@ private fun VpnApp(
             enforceMinSupported = !BuildConfig.DEBUG,
         )
     }
-    val apkDownloader = remember { ApkDownloader(ApiClient.downloadClient(), context.cacheDir) }
+    val apkDownloader = remember {
+        ApkDownloader(ApiClient.downloadClientFor(API_BASE_URL), context.cacheDir)
+    }
     val apkInstaller = remember { ApkInstaller(context) }
 
     val verdictStore = remember { UpdateVerdictStore(File(context.filesDir, "update-verdict.txt")) }

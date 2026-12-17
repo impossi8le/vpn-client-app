@@ -29,7 +29,12 @@ class TelemetryGraph(
         /** Собрать граф по контексту: иначе воркеру неоткуда взять зависимости. */
         fun from(context: Context): TelemetryGraph {
             val app = context.applicationContext
-            val client = ApiClient(baseUrl = API_BASE_URL)
+            // Тот же PinnedDns, что у основного ApiClient: под VPN домен
+            // utilio.cc без этого может ждать неотвечающий DNS туннеля.
+            val client = ApiClient(
+                baseUrl = API_BASE_URL,
+                http = ApiClient.clientFor(API_BASE_URL),
+            )
             // Токен нужен для авторизованного батча: без него сервер ответит 401,
             // и очередь будет вычищена впустую. Читаем сохранённую сессию.
             client.sessionToken = SessionStoreImpl(AndroidSecureBackend(app)).load()?.token

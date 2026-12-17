@@ -61,6 +61,17 @@ class ApiClient(
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
+
+        /**
+         * Клиент для закачки APK с тем же PinnedDns, что и у API.
+         *
+         * После переезда на utilio.cc (2026-12-17) домен больше не кодирует IP,
+         * а под VPN первый DNS-сервер туннеля не отвечает (issue #34). Поэтому
+         * загрузку обновления с utilio.cc тоже ведём через PinnedDns: для
+         * чужих хостов (GitHub-фолбэк) он просто делегирует системе.
+         */
+        fun downloadClientFor(baseUrl: String): OkHttpClient =
+            downloadClient().newBuilder().dns(PinnedDns(baseUrl)).build()
     }
 }
 

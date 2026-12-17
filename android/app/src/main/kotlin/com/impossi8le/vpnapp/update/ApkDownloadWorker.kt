@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.WorkerParameters
+import com.impossi8le.vpnapp.API_BASE_URL
 import com.impossi8le.vpnapp.network.ApiClient
 
 /**
@@ -29,7 +30,10 @@ class ApkDownloadWorker(
         val version = inputData.getInt(KEY_VERSION_CODE, 0)
         if (url.isEmpty() || version <= 0) return Result.failure()
 
-        val downloader = ApkDownloader(ApiClient.downloadClient(), applicationContext.cacheDir)
+        val downloader = ApkDownloader(
+            ApiClient.downloadClientFor(API_BASE_URL),
+            applicationContext.cacheDir,
+        )
 
         val result = downloader.download(url, version) { percent ->
             // Прогресс идёт наверх через setProgress; на экране он читается
