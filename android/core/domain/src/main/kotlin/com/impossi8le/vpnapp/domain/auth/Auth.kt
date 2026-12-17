@@ -65,6 +65,34 @@ sealed interface AuthPollError {
 class AuthPollException(val error: AuthPollError) :
     Exception("не удалось опросить вход: $error")
 
+/**
+ * Почему не состоялся обмен одноразового билета входа из бота (handoff).
+ *
+ * Отдельный доменный тип, а не `ApiError`: `feature:auth` не видит `core:network`.
+ * Важно различать «ссылка недействительна» (повторять бессмысленно) и «нет
+ * связи» (повтор осмыслен), чтобы не показывать пользователю ложный совет.
+ */
+sealed interface AuthHandoffError {
+    /** `410 handoff_invalid`: билет неизвестен, истёк или уже использован. */
+    data object Invalid : AuthHandoffError
+
+    /** `400`: запрос отвергнут — ссылка повреждена или неполна. */
+    data object BadRequest : AuthHandoffError
+
+    /** Слишком часто (`429`): повтор осмыслен после паузы. */
+    data object RateLimited : AuthHandoffError
+
+    /** Сеть недоступна или таймаут: повтор осмыслен. */
+    data object NetworkUnavailable : AuthHandoffError
+
+    /** Прочее: тело не разобралось или сервер ответил неожиданно. */
+    data object Unexpected : AuthHandoffError
+}
+
+/** Обёртка, чтобы протащить типизированную ошибку обмена билета через `Result`. */
+class AuthHandoffException(val error: AuthHandoffError) :
+    Exception("не удалось войти по ссылке: $error")
+
 /** Исход опроса. Терминальные состояния — это НЕ ошибки транспорта. */
 sealed interface PollOutcome {
     data class Pending(val retryAfterMillis: Long) : PollOutcome
@@ -98,4 +126,16 @@ interface AuthService {
 
     /** Опросить состояние. `Pending` — штатный ответ, а не ошибка. */
     suspend fun pollSession(publicCode: String, secret: String, deviceNonce: String): Result<PollOutcome>
+
+    /**
+     * Обменять одноразовый билет из ссылки бота на сессию.
+     *
+     * POST `/auth/handoff/redeem` с `{ticket, audience:"android"}`; при успехе —
+     * `Session(token, expiresAtEpochSeconds)`.
+     *
+     * Умолчание — явный отказ, а не молчаливый успех: старые реализации и
+     * тестовые фейки продолжают компилироваться, но сессию не выдают.
+     */
+    suspend fun redeemHandoff(ticket: String): Result<Session> =
+        Result.failure(IllegalStateException("обмен билета входа не поддерживается"))
 }

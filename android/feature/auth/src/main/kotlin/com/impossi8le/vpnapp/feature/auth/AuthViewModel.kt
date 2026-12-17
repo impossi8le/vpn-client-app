@@ -4,15 +4,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.impossi8le.vpnapp.domain.auth.AuthPollError
 import com.impossi8le.vpnapp.domain.auth.AuthPollException
+import com.impossi8le.vpnapp.domain.auth.AuthHandoffError
+import com.impossi8le.vpnapp.domain.auth.AuthHandoffException
 import com.impossi8le.vpnapp.domain.auth.AuthService
 import com.impossi8le.vpnapp.domain.auth.LoginChallenge
 import com.impossi8le.vpnapp.domain.auth.PollOutcome
 import com.impossi8le.vpnapp.domain.auth.SessionStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Код подтверждения всегда шестизначный (контракт §2). */
@@ -137,6 +141,10 @@ class AuthViewModel(
             while (true) {
                 val outcome = service.pollSession(challenge.publicCode, challenge.secret, nonce)
                     .getOrElse { error ->
+                        // Отмена (например, пришла handoff-ссылка) — не сбой сети:
+                        // пробрасываем, чтобы отменённый опрос не перебил состояние
+                        // обмена билета сообщением «нет связи с сервером».
+                        if (error is CancellationException) throw error
                         // Неверный код — НЕ сбой связи: операция жива, тот же
                         // public_code и secret ещё годны. Возвращаем к вводу кода
                         // (nonceRejected), а не показываем «нет связи» и не
@@ -175,6 +183,56 @@ class AuthViewModel(
                 }
                 if (outcome !is PollOutcome.Pending) return@launch
             }
+        }
+    }
+
+    /**
+     * Вход по ссылке из бота: обменять одноразовый билет на сессию.
+     *
+     * Билет уже проверен [DeepLinkGuard] на слое платформы; здесь — только
+     * обмен на сервере. Идущий опрос кода отменяем: пользователь мог открыть
+     * ссылку, пока экран ждал подтверждения, и поздний ответ старого опроса не
+     * должен перебить результат обмена. Отмена опроса не превращается в
+     * «нет связи» — см. проверку `CancellationException` в [submitNonce].
+     *
+     * Успех — тот же путь, что и у подтверждённого опроса: сессия сохраняется в
+     * [sessionStore], состояние становится [AuthUiState.SignedIn], а AppRoot по
+     * признаку `signedIn` уводит на подключение.
+     *
+     * Недействительная/использованная ссылка (`410 handoff_invalid`) и битый
+     * запрос (`400`) — [AuthUiState.Failed] с `retryable = false`: повторять тот
+     * же билет бессмысленно, нужна новая ссылка из бота. Сеть и прочие сбои
+     * помечаются как повторяемые.
+     */
+    fun redeemHandoff(ticket: String) {
+        pollJob?.cancel()
+        _state.value = AuthUiState.Starting
+        pollJob = viewModelScope.launch {
+            val result = service.redeemHandoff(ticket)
+            // Пока шёл запрос, пользователь мог выйти или начать новый вход:
+            // устаревший результат не должен переводить экран в SignedIn.
+            if (!isActive) return@launch
+            result.fold(
+                onSuccess = { session ->
+                    sessionStore.save(session)
+                    _state.value = AuthUiState.SignedIn(session.token)
+                },
+                onFailure = { error ->
+                    val (message, retryable) = when ((error as? AuthHandoffException)?.error) {
+                        AuthHandoffError.Invalid ->
+                            "ссылка для входа устарела или уже использована" to false
+                        AuthHandoffError.BadRequest ->
+                            "ссылка для входа недействительна" to false
+                        AuthHandoffError.RateLimited ->
+                            "слишком много попыток" to true
+                        AuthHandoffError.NetworkUnavailable ->
+                            "нет связи с сервером" to true
+                        AuthHandoffError.Unexpected, null ->
+                            "не удалось войти по ссылке" to true
+                    }
+                    _state.value = AuthUiState.Failed(message, retryable)
+                },
+            )
         }
     }
 

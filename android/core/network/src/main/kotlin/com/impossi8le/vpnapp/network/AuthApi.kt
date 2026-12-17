@@ -2,6 +2,8 @@ package com.impossi8le.vpnapp.network
 
 import com.impossi8le.vpnapp.domain.auth.AuthPollError
 import com.impossi8le.vpnapp.domain.auth.AuthPollException
+import com.impossi8le.vpnapp.domain.auth.AuthHandoffError
+import com.impossi8le.vpnapp.domain.auth.AuthHandoffException
 import com.impossi8le.vpnapp.domain.auth.AuthService
 import com.impossi8le.vpnapp.domain.auth.LoginChallenge
 import com.impossi8le.vpnapp.domain.auth.PollOutcome
@@ -172,6 +174,83 @@ class AuthApi(
     private companion object {
         const val APP_VERSION = "1.0.0"
         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        /** Аудитория билета в теле запроса: сервер выдаёт сессию только Android-клиенту. */
+        const val HANDOFF_AUDIENCE = "android"
+    }
+
+    /**
+     * Обмен одноразового билета из ссылки бота на сессию.
+     *
+     * `POST /auth/handoff/redeem` с `{"ticket": ..., "audience": "android"}`.
+     * Ответ 200 повторяет форму `confirmed` у `/auth/poll`: обязательны
+     * `status="confirmed"`, непустой `session_token` и разобранный `expires_at` —
+     * без срока сессия вышла бы из себя сразу же.
+     *
+     * `410 handoff_invalid` (истёк, использован, чужой) и `400` — не сетевые
+     * сбои: это доменные [AuthHandoffError.Invalid] / [AuthHandoffError.BadRequest].
+     * Маппинг свой, а не `ErrorMapping.fromStatus`: тот отдаёт 410 как
+     * `ConfigRevoked`, что для входа по ссылке неверный смысл.
+     */
+    override suspend fun redeemHandoff(ticket: String): Result<Session> =
+        withContext(Dispatchers.IO) {
+            try {
+                val payload = buildJsonObject {
+                    put("ticket", JsonPrimitive(ticket))
+                    put("audience", JsonPrimitive(HANDOFF_AUDIENCE))
+                }
+
+                val request = Request.Builder()
+                    .url("${client.baseUrl}/auth/handoff/redeem")
+                    .post(payload.toString().toRequestBody(JSON_MEDIA))
+                    .build()
+
+                client.http.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        return@withContext Result.failure(
+                            AuthHandoffException(handoffError(response.code, body)),
+                        )
+                    }
+
+                    val root = json.parseToJsonElement(body).jsonObject
+                    if (root.str("status") != "confirmed") {
+                        return@withContext Result.failure(
+                            AuthHandoffException(AuthHandoffError.Unexpected),
+                        )
+                    }
+                    val expiresAt = root.instantOrNull("expires_at")
+                        ?: return@withContext Result.failure(
+                            AuthHandoffException(AuthHandoffError.Unexpected),
+                        )
+                    val token = root.str("session_token").orEmpty()
+                    if (token.isBlank()) {
+                        return@withContext Result.failure(
+                            AuthHandoffException(AuthHandoffError.Unexpected),
+                        )
+                    }
+                    Result.success(
+                        Session(token = token, expiresAtEpochSeconds = expiresAt),
+                    )
+                }
+            } catch (e: AuthHandoffException) {
+                Result.failure(e)
+            } catch (e: IOException) {
+                Result.failure(AuthHandoffException(AuthHandoffError.NetworkUnavailable))
+            } catch (e: Exception) {
+                Result.failure(AuthHandoffException(AuthHandoffError.Unexpected))
+            }
+        }
+
+    /** Маппинг неуспешного ответа обмена билета в доменную причину. */
+    private fun handoffError(statusCode: Int, body: String): AuthHandoffError {
+        val code = ErrorMapping.parseErrorBody(body)?.code
+        return when {
+            code == "handoff_invalid" || statusCode == 410 -> AuthHandoffError.Invalid
+            statusCode == 400 -> AuthHandoffError.BadRequest
+            code == "rate_limited" || statusCode == 429 -> AuthHandoffError.RateLimited
+            else -> AuthHandoffError.Unexpected
+        }
     }
 }
 

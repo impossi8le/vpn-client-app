@@ -288,6 +288,20 @@ class MainActivity : ComponentActivity() {
      */
     private val loginDeepLink = MutableStateFlow<String?>(null)
 
+    /**
+     * Проверенный одноразовый билет входа из бота, ждущий обмена.
+     *
+     * В отличие от [loginDeepLink] здесь лежит уже не URI, а только сам билет,
+     * извлечённый и проверенный [DeepLinkGuard.handoffTicketFrom] (кастомная
+     * схема `vpnapp://handoff?ticket=…` или HTTPS `https://utilio.cc/a/…`).
+     *
+     * Обе двери доставки те же: `onCreate` при холодном запуске и
+     * `onNewIntent` при возврате на живую активность (`singleTask`). После
+     * обмена в `AuthViewModel.redeemHandoff` композиция сбрасывает значение в
+     * `null`, чтобы повторная композиция не обменивала билет второй раз.
+     */
+    private val handoffDeepLink = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Холодный запуск по ссылке: намерение уже здесь.
@@ -320,10 +334,16 @@ class MainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.safeDrawing),
                 ) {
-                    // Ссылку собираем здесь, а не внутри `VpnApp`: коллекция
+                    // Ссылки собираем здесь, а не внутри `VpnApp`: коллекция
                     // должна переживать перекомпозицию, а сама активность — нет.
                     val deepLink by loginDeepLink.collectAsStateWithLifecycle()
-                    VpnApp(deepLink, onLoginDeepLinkConsumed = { loginDeepLink.value = null })
+                    val handoffTicket by handoffDeepLink.collectAsStateWithLifecycle()
+                    VpnApp(
+                        loginDeepLinkUri = deepLink,
+                        handoffTicket = handoffTicket,
+                        onLoginDeepLinkConsumed = { loginDeepLink.value = null },
+                        onHandoffTicketConsumed = { handoffDeepLink.value = null },
+                    )
                 }
             }
         }
@@ -354,13 +374,25 @@ class MainActivity : ComponentActivity() {
      */
     private fun deliverLoginIntent(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme != DeepLinkGuard.SCHEME || data.host != DeepLinkGuard.HOST) return
-        loginDeepLink.value = data.toString()
+        if (data.scheme == DeepLinkGuard.SCHEME && data.host == DeepLinkGuard.HOST) {
+            loginDeepLink.value = data.toString()
+            return
+        }
+        // Одноразовый билет входа из бота (кастомная схема или HTTPS App Link).
+        // Разбор и проверку делает DeepLinkGuard; сюда попадает только валидный
+        // билет, всё чужое молча отбрасывается, как и раньше для login.
+        val ticket = DeepLinkGuard.handoffTicketFrom(data.toString()) ?: return
+        handoffDeepLink.value = ticket
     }
 }
 
 @Composable
-private fun VpnApp(loginDeepLinkUri: String?, onLoginDeepLinkConsumed: () -> Unit) {
+private fun VpnApp(
+    loginDeepLinkUri: String?,
+    handoffTicket: String?,
+    onLoginDeepLinkConsumed: () -> Unit,
+    onHandoffTicketConsumed: () -> Unit,
+) {
     val context = LocalContext.current
     val tunnel = remember {
         AppTunnelController(
@@ -408,6 +440,17 @@ private fun VpnApp(loginDeepLinkUri: String?, onLoginDeepLinkConsumed: () -> Uni
         val nonce = DeepLinkGuard.nonceFrom(uri, challenge.publicCode) ?: return@LaunchedEffect
         authViewModel.prefillNonce(nonce)
         onLoginDeepLinkConsumed()
+    }
+
+    // Одноразовый билет входа из бота: меняем на сессию ровно один раз за
+    // доставку. Ключ — сам билет: перекомпозиция обмен не повторяет, а сброс в
+    // null сразу после запуска не даёт обменять тот же билет снова при возврате
+    // активности. AppRoot по `signedIn` уводит на подключение с любого экрана
+    // (Startup, вход, ожидание кода); токен в ApiClient кладёт эффект authState.
+    LaunchedEffect(handoffTicket) {
+        val ticket = handoffTicket ?: return@LaunchedEffect
+        authViewModel.redeemHandoff(ticket)
+        onHandoffTicketConsumed()
     }
 
     val prefilledNonce by authViewModel.prefilledNonce.collectAsState()
@@ -528,9 +571,22 @@ private fun VpnApp(loginDeepLinkUri: String?, onLoginDeepLinkConsumed: () -> Uni
     // списка. Сам переход на главный экран делает AppRoot по признаку
     // `signedIn` ниже: навигация живёт внутри AppRoot, снаружи туда не дотянуться.
     LaunchedEffect(authState) {
-        val signedIn = authState as? AuthUiState.SignedIn ?: return@LaunchedEffect
-        graph.apiClient.sessionToken = signedIn.token
-        sessionToken = signedIn.token
+        when (val state = authState) {
+            is AuthUiState.SignedIn -> {
+                graph.apiClient.sessionToken = state.token
+                sessionToken = state.token
+            }
+            // Вход по ссылке может не состояться уже после открытия приложения
+            // (билет истёк, пока человек искал приложение). На экране входа
+            // причины не видно — показываем её коротким сообщением, иначе
+            // «нажал ссылку, и ничего не произошло».
+            is AuthUiState.Failed -> {
+                if (!state.retryable) {
+                    Toast.makeText(context, state.reason, Toast.LENGTH_LONG).show()
+                }
+            }
+            else -> Unit
+        }
     }
 
     // Причина, по которой подключение не началось: профиль не готов. Показывается

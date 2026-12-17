@@ -236,6 +236,11 @@ fun AppRoot(
                 // потерялась бы.
                 LaunchedEffect(state.sessionRestored) {
                     val restored = state.sessionRestored ?: return@LaunchedEffect
+                    // Если вход по ссылке уже состоялся раньше, чем закончилась
+                    // проверка сохранённой сессии, не уводим на экран входа:
+                    // иначе гонка двух эффектов отменила бы только что
+                    // выполненный вход (холодный запуск по App Link).
+                    if (state.signedIn) return@LaunchedEffect
                     stack.resetTo(
                         if (restored) AppDestination.Connection else AppDestination.Login,
                     )

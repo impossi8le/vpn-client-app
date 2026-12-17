@@ -2,8 +2,13 @@ package com.impossi8le.vpnapp.network
 
 import com.impossi8le.vpnapp.domain.auth.AuthPollError
 import com.impossi8le.vpnapp.domain.auth.AuthPollException
+import com.impossi8le.vpnapp.domain.auth.AuthHandoffError
+import com.impossi8le.vpnapp.domain.auth.AuthHandoffException
 import com.impossi8le.vpnapp.domain.auth.PollOutcome
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.jupiter.api.AfterEach
@@ -11,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.time.Instant
 
 /**
  * Проверяется против MockWebServer, а не против мока интерфейса.
@@ -152,5 +158,104 @@ class AuthApiTest {
             (result.exceptionOrNull() as ApiException).error is ApiError.Network,
             "недоступность сети — это типизированная ошибка, а не сырое исключение",
         )
+    }
+
+    // --- Вход по одноразовому билету из бота (handoff) ---
+
+    /** 43 символа URL-safe base64 без выравнивания. */
+    private val handoffTicket = "Ab_9-".repeat(8) + "xyz"
+
+    @Test
+    fun `redeemHandoff отправляет POST с билетом и audience android и разбирает сессию`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"status":"confirmed","session_token":"handoff-tok","expires_at":"2026-11-02T10:00:00Z","chat_id":42,"account_id":7}""",
+            ),
+        )
+
+        val session = api.redeemHandoff(handoffTicket).getOrThrow()
+        val request = server.takeRequest()
+        val sent = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/auth/handoff/redeem", request.path)
+        assertTrue(
+            request.getHeader("Content-Type").orEmpty().startsWith("application/json"),
+            "тело — JSON",
+        )
+        assertEquals(JsonPrimitive(handoffTicket), sent["ticket"])
+        assertEquals(JsonPrimitive("android"), sent["audience"])
+        assertEquals(setOf("ticket", "audience"), sent.keys, "в теле только поля контракта")
+        assertEquals("handoff-tok", session.token)
+        assertEquals(
+            Instant.parse("2026-11-02T10:00:00Z").epochSecond,
+            session.expiresAtEpochSeconds,
+        )
+    }
+
+    @Test
+    fun `410 handoff_invalid — доменная Invalid, а не тупик и не сетевой сбой`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(410).setBody(
+                """{"error":{"code":"handoff_invalid","message":"ссылка истекла","retryable":false}}""",
+            ),
+        )
+
+        val error = api.redeemHandoff(handoffTicket).exceptionOrNull()
+        assertTrue(error is AuthHandoffException)
+        assertEquals(AuthHandoffError.Invalid, (error as AuthHandoffException).error)
+    }
+
+    @Test
+    fun `400 на обмен билета — доменная BadRequest`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(400).setBody(
+                """{"error":{"code":"bad_request","message":"ticket обязателен","retryable":false}}""",
+            ),
+        )
+
+        val error = (api.redeemHandoff("broken").exceptionOrNull() as AuthHandoffException).error
+        assertEquals(AuthHandoffError.BadRequest, error)
+    }
+
+    @Test
+    fun `429 на обмен билета — RateLimited`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(429).setBody(
+                """{"error":{"code":"rate_limited","message":"слишком часто","retryable":true}}""",
+            ),
+        )
+
+        val error = (api.redeemHandoff(handoffTicket).exceptionOrNull() as AuthHandoffException).error
+        assertEquals(AuthHandoffError.RateLimited, error)
+    }
+
+    @Test
+    fun `ответ обмена билета без обязательных полей — Unexpected`() = runTest {
+        val bodies = listOf(
+            // Не confirmed — сессию не выдаём.
+            """{"status":"pending","session_token":"tok","expires_at":"2026-11-02T10:00:00Z"}""",
+            // Нет срока жизни: сессия с нулевым сроком вышла бы сразу.
+            """{"status":"confirmed","session_token":"tok","chat_id":42}""",
+            // Срок не разбирается.
+            """{"status":"confirmed","session_token":"tok","expires_at":"не дата"}""",
+            // Пустой токен.
+            """{"status":"confirmed","session_token":"","expires_at":"2026-11-02T10:00:00Z"}""",
+            // Не JSON вовсе.
+            "not-json",
+        )
+        for (body in bodies) {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+            val error = (api.redeemHandoff(handoffTicket).exceptionOrNull() as AuthHandoffException).error
+            assertEquals(AuthHandoffError.Unexpected, error, body)
+        }
+    }
+
+    @Test
+    fun `сетевая недоступность при обмене билета — NetworkUnavailable`() = runTest {
+        server.shutdown()
+
+        val error = (api.redeemHandoff(handoffTicket).exceptionOrNull() as AuthHandoffException).error
+        assertEquals(AuthHandoffError.NetworkUnavailable, error)
     }
 }

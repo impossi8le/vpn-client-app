@@ -117,4 +117,118 @@ class DeepLinkGuardTest {
         assertNull(DeepLinkGuard.nonceFrom(null, "a7f3c9d2e1b4"))
         assertNull(DeepLinkGuard.nonceFrom("vpnapp://login?code=c&nonce=482109", null))
     }
+
+    // --- Одноразовый билет входа (handoff): vpnapp://handoff и https://utilio.cc/a/ ---
+
+    private val ticket = "Ab_9-".repeat(8) + "xyz" // 43 символа, URL-safe base64
+
+    @Test
+    fun `билет из кастомной схемы принимается`() {
+        assertEquals(ticket, DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket=$ticket"))
+    }
+
+    @Test
+    fun `лишние параметры и фрагмент не мешают билету кастомной схемы`() {
+        assertEquals(
+            ticket,
+            DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?foo=1&ticket=$ticket&bar=2#frag"),
+        )
+    }
+
+    @Test
+    fun `билет из HTTPS App Link принимается с доменом и www`() {
+        assertEquals(ticket, DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$ticket"))
+        assertEquals(ticket, DeepLinkGuard.handoffTicketFrom("https://www.utilio.cc/a/$ticket"))
+    }
+
+    @Test
+    fun `длина билета от 32 до 128 символов`() {
+        val min = "A".repeat(32)
+        val max = "z".repeat(128)
+        assertEquals(min, DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket=$min"))
+        assertEquals(max, DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket=$max"))
+        assertEquals(min, DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$min"))
+        assertEquals(max, DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$max"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket=${"A".repeat(31)}"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket=${"A".repeat(129)}"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/${"A".repeat(31)}"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/${"A".repeat(129)}"))
+    }
+
+    @Test
+    fun `билет не из URL-safe base64 отбрасывается`() {
+        val bad = listOf(
+            "A".repeat(42) + "+",
+            "A".repeat(42) + "/",
+            "A".repeat(42) + "=",
+            "A".repeat(42) + ".",
+            "A".repeat(42) + " ",
+            "A".repeat(38) + "%3D%3D",
+            "A".repeat(40) + "юя",
+        )
+        for (token in bad) {
+            assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket=$token"), token)
+            assertNull(DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$token"), token)
+        }
+    }
+
+    @ParameterizedTest(name = "{0} не является билетом handoff")
+    @ValueSource(
+        strings = [
+            "https://evil.com/a/",
+            "https://utilio.cc.evil.com/a/",
+            "https://evil.utilio.cc/a/",
+            "https://app.utilio.cc/a/",
+            "https://utilio.cc/b/",
+            "https://utilio.cc/login/",
+            "http://utilio.cc/a/",
+            "HTTPS://utilio.cc/a/",
+            "https://utilio.cc@evil.com/a/",
+            "https://evil.com@utilio.cc/a/",
+            "https://utilio.cc:443/a/",
+            "https://utilio.cc/a//",
+            "https://utilio.cc",
+            "https://utilio.cc/",
+            "vpnapp://login?code=a7f3c9d2e1b4&ticket=",
+            "vpnapp://handoff",
+            "vpnapp://handoff?other=",
+            "vpnapp://handoff//",
+            "vpnapp://handoff#ticket=",
+            "vpnapp://handoff.evil?ticket=",
+            "vpnapp://user@handoff?ticket=",
+            "vpnapp://handoff:80?ticket=",
+            "VPNAPP://handoff?ticket=",
+            "evil://handoff?ticket=",
+            "garbage",
+            "",
+        ],
+    )
+    fun `чужие хосты пути схемы и мусор отбрасываются`(prefix: String) {
+        assertNull(DeepLinkGuard.handoffTicketFrom(prefix + ticket))
+        assertNull(DeepLinkGuard.handoffTicketFrom(prefix))
+    }
+
+    @Test
+    fun `HTTPS-ссылка с лишним путём query или fragment отбрасывается`() {
+        assertNull(DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$ticket/extra"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$ticket/"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$ticket?x=1"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("https://utilio.cc/a/$ticket#frag"))
+    }
+
+    @Test
+    fun `кастомная схема без билета или с пустым билетом отбрасывается`() {
+        assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket="))
+        assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://handoff?ticket=&ticket=$ticket"))
+    }
+
+    @Test
+    fun `null и старые login-ссылки не дают билета handoff`() {
+        assertNull(DeepLinkGuard.handoffTicketFrom(null))
+        assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://login?code=a7f3c9d2e1b4"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://login?code=a7f3c9d2e1b4&ticket=$ticket"))
+        assertNull(DeepLinkGuard.handoffTicketFrom("vpnapp://login?code=a7f3c9d2e1b4&nonce=482109"))
+    }
 }

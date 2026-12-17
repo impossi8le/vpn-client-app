@@ -119,6 +119,34 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="vpnapp" android:host="login" />
             </intent-filter>
+
+            <!--
+              Вход одним нажатием: бот присылает ссылку с одноразовым билетом
+              vpnapp://handoff?ticket=<token>. Отдельный фильтр, соседний с
+              login: старый обработчик возврата из Telegram не трогаем. Билет
+              проверяет DeepLinkGuard, обменивает AuthViewModel.redeemHandoff.
+            -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vpnapp" android:host="handoff" />
+            </intent-filter>
+
+            <!--
+              Тот же билет HTTPS-ссылкой (App Link): https://utilio.cc/a/<token>.
+              autoVerify="true" — система сама проверит домен по
+              https://utilio.cc/.well-known/assetlinks.json (нужен отпечаток
+              подписи релизного ключа на сервере; без него ссылка откроется
+              выбором приложения). Путь — только /a/, чужие пути не принимаем.
+            -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="utilio.cc" android:pathPrefix="/a/" />
+                <data android:scheme="https" android:host="www.utilio.cc" android:pathPrefix="/a/" />
+            </intent-filter>
         </activity>
 
         <!-- Вход по почте: тот же /api/v1/auth/email/*, что у кабинета.

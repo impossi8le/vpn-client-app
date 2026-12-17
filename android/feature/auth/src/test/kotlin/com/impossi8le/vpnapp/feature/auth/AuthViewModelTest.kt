@@ -2,11 +2,14 @@ package com.impossi8le.vpnapp.feature.auth
 
 import com.impossi8le.vpnapp.domain.auth.AuthPollError
 import com.impossi8le.vpnapp.domain.auth.AuthPollException
+import com.impossi8le.vpnapp.domain.auth.AuthHandoffError
+import com.impossi8le.vpnapp.domain.auth.AuthHandoffException
 import com.impossi8le.vpnapp.domain.auth.AuthService
 import com.impossi8le.vpnapp.domain.auth.LoginChallenge
 import com.impossi8le.vpnapp.domain.auth.PollOutcome
 import com.impossi8le.vpnapp.domain.auth.Session
 import com.impossi8le.vpnapp.domain.auth.SessionStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -25,9 +28,14 @@ private class FakeAuthService(
     private val challenge: LoginChallenge? = null,
     private val startFailure: Throwable? = null,
     private val outcomes: MutableList<Result<PollOutcome>> = mutableListOf(),
+    private val handoffResult: Result<Session>? = null,
+    private val handoffDeferred: CompletableDeferred<Result<Session>>? = null,
 ) : AuthService {
     var pollCount = 0
         private set
+
+    /** Билеты, с которыми обратились к обмену handoff, в порядке вызовов. */
+    val handoffTickets = mutableListOf<String>()
 
     override suspend fun startLogin(deviceName: String): Result<LoginChallenge> =
         if (startFailure != null) Result.failure(startFailure) else Result.success(challenge!!)
@@ -40,6 +48,12 @@ private class FakeAuthService(
         pollCount++
         return if (outcomes.isEmpty()) Result.failure(IllegalStateException("нет заготовленных ответов"))
         else outcomes.removeAt(0)
+    }
+
+    override suspend fun redeemHandoff(ticket: String): Result<Session> {
+        handoffTickets += ticket
+        handoffDeferred?.let { return it.await() }
+        return handoffResult ?: Result.failure(IllegalStateException("обмен билета не заготовлен"))
     }
 }
 
@@ -324,4 +338,131 @@ class AuthViewModelTest {
         assertTrue(store.cleared)
         assertTrue(vm.state.value is AuthUiState.Idle)
     }
+
+    // --- Вход по одноразовому билету из бота (handoff) ---
+
+    private val handoffTicket = "Ab_9-".repeat(8) + "xyz"
+
+    @Test
+    fun `билет handoff сохраняет сессию и переводит во SignedIn`() = runTest(scheduler) {
+        val store = FakeSessionStore()
+        val service = FakeAuthService(
+            handoffResult = Result.success(Session("handoff-tok", 1_800_000_123L)),
+        )
+        val vm = AuthViewModel(service, store, "Pixel")
+
+        vm.redeemHandoff(handoffTicket)
+
+        assertEquals(listOf(handoffTicket), service.handoffTickets)
+        assertEquals(Session("handoff-tok", 1_800_000_123L), store.saved)
+        val state = vm.state.value
+        assertTrue(state is AuthUiState.SignedIn)
+        assertEquals("handoff-tok", (state as AuthUiState.SignedIn).token)
+    }
+
+    @Test
+    fun `недействительный билет handoff даёт Failed без повтора и не сохраняет сессию`() =
+        runTest(scheduler) {
+            val store = FakeSessionStore()
+            val service = FakeAuthService(
+                handoffResult = Result.failure(AuthHandoffException(AuthHandoffError.Invalid)),
+            )
+            val vm = AuthViewModel(service, store, "Pixel")
+
+            vm.redeemHandoff(handoffTicket)
+
+            val state = vm.state.value
+            assertTrue(state is AuthUiState.Failed)
+            assertFalse((state as AuthUiState.Failed).retryable)
+            assertTrue(state.reason.isNotBlank())
+            assertNull(store.saved, "недействительный билет не должен давать сессию")
+            assertFalse(store.cleared)
+        }
+
+    @Test
+    fun `битый запрос handoff даёт Failed без повтора`() = runTest(scheduler) {
+        val service = FakeAuthService(
+            handoffResult = Result.failure(AuthHandoffException(AuthHandoffError.BadRequest)),
+        )
+        val vm = AuthViewModel(service, FakeSessionStore(), "Pixel")
+
+        vm.redeemHandoff("broken")
+
+        val state = vm.state.value
+        assertTrue(state is AuthUiState.Failed)
+        assertFalse((state as AuthUiState.Failed).retryable)
+    }
+
+    @Test
+    fun `сетевой сбой handoff даёт повторяемый Failed и не сохраняет сессию`() = runTest(scheduler) {
+        val store = FakeSessionStore()
+        val service = FakeAuthService(
+            handoffResult = Result.failure(
+                AuthHandoffException(AuthHandoffError.NetworkUnavailable),
+            ),
+        )
+        val vm = AuthViewModel(service, store, "Pixel")
+
+        vm.redeemHandoff(handoffTicket)
+
+        val state = vm.state.value
+        assertTrue(state is AuthUiState.Failed)
+        assertTrue((state as AuthUiState.Failed).retryable)
+        assertNull(store.saved)
+    }
+
+    @Test
+    fun `не поддержанный сервисом handoff даёт Failed, а не падение`() = runTest(scheduler) {
+        // Умолчание AuthService.redeemHandoff возвращает IllegalStateException.
+        val service = FakeAuthService(challenge = challenge())
+        val store = FakeSessionStore()
+        val vm = AuthViewModel(service, store, "Pixel")
+
+        vm.redeemHandoff(handoffTicket)
+
+        assertTrue(vm.state.value is AuthUiState.Failed)
+        assertNull(store.saved)
+    }
+
+    @Test
+    fun `приход handoff отменяет идущий опрос и результат не перебивается`() = runTest(scheduler) {
+        val store = FakeSessionStore()
+        val service = FakeAuthService(
+            challenge = challenge(),
+            outcomes = mutableListOf(Result.success(PollOutcome.Pending(500))),
+            handoffResult = Result.success(Session("handoff-tok", 1L)),
+        )
+        val vm = AuthViewModel(service, store, "Pixel")
+
+        vm.startLogin()
+        vm.submitNonce("4821")
+        assertTrue(vm.state.value is AuthUiState.Polling, "опрос ждёт паузы перед повтором")
+
+        vm.redeemHandoff(handoffTicket)
+        scheduler.advanceUntilIdle()
+
+        val state = vm.state.value
+        assertTrue(state is AuthUiState.SignedIn)
+        assertEquals("handoff-tok", (state as AuthUiState.SignedIn).token)
+        assertEquals("handoff-tok", store.saved?.token)
+        assertEquals(1, service.pollCount, "отменённый опрос не должен продолжить цикл")
+    }
+
+    @Test
+    fun `поздний ответ handoff после выхода не сохраняет сессию и не меняет состояние`() =
+        runTest(scheduler) {
+            val deferred = CompletableDeferred<Result<Session>>()
+            val store = FakeSessionStore()
+            val service = FakeAuthService(handoffDeferred = deferred)
+            val vm = AuthViewModel(service, store, "Pixel")
+
+            vm.redeemHandoff(handoffTicket)
+            assertTrue(vm.state.value is AuthUiState.Starting)
+            vm.signOut()
+            deferred.complete(Result.success(Session("late-tok", 1L)))
+            scheduler.advanceUntilIdle()
+
+            assertTrue(vm.state.value is AuthUiState.Idle)
+            assertNull(store.saved, "устаревший результат обмена не должен возвращать сессию")
+        }
 }

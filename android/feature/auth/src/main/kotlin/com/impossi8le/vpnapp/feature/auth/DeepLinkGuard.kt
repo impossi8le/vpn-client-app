@@ -85,6 +85,78 @@ object DeepLinkGuard {
         return nonce.takeIf { it.length == NONCE_LENGTH && it.all(Char::isDigit) }
     }
 
+    // --- Одноразовый билет входа из бота (handoff) ---
+
+    /** Хост кастомной схемы для билета: `vpnapp://handoff?ticket=<token>`. */
+    const val HANDOFF_HOST = "handoff"
+
+    /** Домен HTTPS-ссылки (App Link): `https://utilio.cc/a/<token>`. */
+    const val HANDOFF_HTTPS_HOST = "utilio.cc"
+    private const val HANDOFF_HTTPS_HOST_WWW = "www.utilio.cc"
+    private const val HANDOFF_HTTPS_PATH_PREFIX = "/a/"
+
+    /** Имя параметра с билетом в кастомной схеме. */
+    private const val TICKET_PARAM = "ticket"
+
+    /**
+     * Билет — URL-safe base64 без выравнивания. Номинально 43 символа, но
+     * принимаем 32..128: запас на будущую длину секрета, не расширяя алфавит.
+     */
+    private val TICKET_PATTERN = Regex("^[A-Za-z0-9_-]{32,128}$")
+
+    /**
+     * Билет входа из ссылки бота, если ссылка нам подходит.
+     *
+     * Принимаются ровно два вида:
+     *  - `vpnapp://handoff?ticket=<token>` (доп. параметры запроса не мешают);
+     *  - `https://utilio.cc/a/<token>` (и тот же адрес с `www.`, как в манифесте).
+     *
+     * Всё остальное отбрасывается: чужая схема или хост, другой путь, порт или
+     * userinfo в authority, лишние сегменты пути, query/fragment у HTTPS-ссылки
+     * и билет не из разрешённого алфавита. Разбор намеренно строковый, без
+     * `android.net.Uri`: проверка должна прогоняться JVM-тестом.
+     *
+     * @return проверенный билет или `null`. Сам билет — одноразовый секрет,
+     *   сессию даёт только его обмен на сервере (`/auth/handoff/redeem`).
+     */
+    fun handoffTicketFrom(uri: String?): String? {
+        if (uri.isNullOrEmpty()) return null
+        return when {
+            uri.startsWith("$SCHEME://") -> customSchemeHandoffTicket(uri)
+            uri.startsWith("https://") -> httpsHandoffTicket(uri)
+            else -> null
+        }
+    }
+
+    private fun customSchemeHandoffTicket(uri: String): String? {
+        val afterScheme = uri.removePrefix("$SCHEME://")
+        val authorityEnd = afterScheme.indexOfFirst { it == '?' || it == '#' || it == '/' }
+        val authority = if (authorityEnd >= 0) afterScheme.substring(0, authorityEnd) else afterScheme
+        if (authority != HANDOFF_HOST) return null
+        // Путь и фрагмент без query не принимаем: билет живёт только в query.
+        if (authorityEnd < 0 || afterScheme[authorityEnd] != '?') return null
+
+        val ticket = extractParam(uri, TICKET_PARAM) ?: return null
+        return ticket.takeIf { TICKET_PATTERN.matches(it) }
+    }
+
+    private fun httpsHandoffTicket(uri: String): String? {
+        val afterScheme = uri.removePrefix("https://")
+        val authorityEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        if (authorityEnd <= 0) return null
+        val authority = afterScheme.substring(0, authorityEnd)
+        // Точное сравнение: без порта, userinfo, заглавных букв и поддоменов.
+        if (authority != HANDOFF_HTTPS_HOST && authority != HANDOFF_HTTPS_HOST_WWW) return null
+
+        val remainder = afterScheme.substring(authorityEnd)
+        // Query и fragment у App Link не ожидаются — отвергаем, а не угадываем.
+        if (remainder.indexOfFirst { it == '?' || it == '#' } >= 0) return null
+        if (!remainder.startsWith(HANDOFF_HTTPS_PATH_PREFIX)) return null
+
+        val ticket = remainder.removePrefix(HANDOFF_HTTPS_PATH_PREFIX)
+        return ticket.takeIf { TICKET_PATTERN.matches(it) }
+    }
+
     /**
      * Разбор параметра из URI без внешних зависимостей.
      *
