@@ -108,8 +108,15 @@ class EmailLoginActivity : ComponentActivity() {
     }
 
     private fun openCabinet() {
-        runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://utilio.cc/account")))
+        val token = store.load()?.token
+        if (token == null) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://utilio.cc/login"))) }
+            return
+        }
+        lifecycleScope.launch {
+            val url = api.issueHandoff(token, "web").getOrNull()
+                ?: "https://utilio.cc/login"
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
         }
     }
 }

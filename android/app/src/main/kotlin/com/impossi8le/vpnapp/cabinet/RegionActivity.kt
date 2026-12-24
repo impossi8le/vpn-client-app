@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import com.impossi8le.vpnapp.core.ui.VpnColors
 import com.impossi8le.vpnapp.core.ui.VpnRadii
 import com.impossi8le.vpnapp.security.AndroidSecureBackend
@@ -72,15 +73,23 @@ class RegionActivity : ComponentActivity() {
                 load = { token -> api.regions(token) },
                 request = { token, target, profileId -> api.createRegion(token, target, profileId) },
                 status = { token, requestId -> api.regionStatus(token, requestId) },
-                onOpenCabinet = {
-                    runCatching {
-                        startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse("https://utilio.cc/region")),
-                        )
-                    }
-                },
+                onOpenCabinet = { openCabinet() },
                 onClose = { finish() },
             )
+        }
+    }
+
+    /** Вход в кабинет по свежему одноразовому билету, а не ручной логин в браузере. */
+    private fun openCabinet() {
+        val token = store.load()?.token
+        if (token == null) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://utilio.cc/login"))) }
+            return
+        }
+        lifecycleScope.launch {
+            val url = api.issueHandoff(token, "web").getOrNull()
+                ?: "https://utilio.cc/login"
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
         }
     }
 }

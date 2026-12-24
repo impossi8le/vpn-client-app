@@ -180,6 +180,19 @@ class CabinetApi(
         )
     }
 
+    /** Одноразовая ссылка входа в кабинет сайта по уже подтверждённой сессии. */
+    suspend fun issueHandoff(token: String, audience: String = "web"): Result<String> = call {
+        val payload = buildJsonObject { put("audience", audience) }
+        val root = parseObject(post("/api/v1/auth/handoff/issue", payload, token))
+        val url = root["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (!url.startsWith("https://") || !url.contains(if (audience == "android") "/a/" else "/h/")) {
+            throw CabinetException(
+                CabinetError("invalid_response", "кабинет не вернул ссылку входа", retryable = false),
+            )
+        }
+        url
+    }
+
     private suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) {
         runCatching { block() }.recoverCatching { throwable ->
             throw if (throwable is CabinetException) throwable else CabinetException(

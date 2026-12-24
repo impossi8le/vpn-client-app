@@ -129,4 +129,28 @@ class CabinetApiTest {
         assertEquals("invalid_code", (error as CabinetException).error.code)
         assertEquals(3, error.error.attemptsLeft)
     }
+
+    @Test
+    fun `issueHandoff читает web-ссылку входа`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"url":"https://utilio.cc/h/ticket-1","audience":"web","expires_at":"2026-12-24T12:02:00Z"}""",
+            ),
+        )
+
+        val url = api().issueHandoff("tok").getOrThrow()
+
+        assertEquals("https://utilio.cc/h/ticket-1", url)
+        assertEquals("/api/v1/auth/handoff/issue", server.takeRequest().path)
+    }
+
+    @Test
+    fun `issueHandoff отвергает пустую ссылку`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"url":""}"""))
+
+        val error = api().issueHandoff("tok").exceptionOrNull()
+
+        assertTrue(error is CabinetException)
+        assertEquals("invalid_response", (error as CabinetException).error.code)
+    }
 }
