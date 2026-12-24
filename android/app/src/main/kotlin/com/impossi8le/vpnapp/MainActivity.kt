@@ -544,7 +544,7 @@ private fun VpnApp(
     var sessionExpiredHandled by remember { mutableStateOf(false) }
 
     // Восстановление сохранённой сессии при запуске: `restoreSession()` вернёт
-    // `true` и кладёт валидный токен в ApiClient; мы отражаем его в состоянии,
+    // `true` и положит токен в ApiClient; мы отражаем его в состоянии,
     // чтобы список подключений подтянулся без повторного входа.
     //
     // **Троичное состояние, а не `Boolean`.** Само чтение сессии —
@@ -571,6 +571,9 @@ private fun VpnApp(
             is AuthUiState.SignedIn -> {
                 graph.apiClient.sessionToken = state.token
                 sessionToken = state.token
+                // После первого 401 флаг уже true; новая сессия должна снова
+                // получить право на штатный выход при следующем истечении.
+                sessionExpiredHandled = false
             }
             // Вход по ссылке может не состояться уже после открытия приложения
             // (билет истёк, пока человек искал приложение). На экране входа

@@ -44,6 +44,23 @@ class CabinetApiTest {
     }
 
     @Test
+    fun `verify без expires_at берёт запасной срок 60 дней`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"token":"tok","created":false,
+                   "account":{"id":7,"chat_id":42,"mail":"u@example.com"}}""",
+            ),
+        )
+
+        val before = System.currentTimeMillis() / 1000
+        val session = api().verify("u@example.com", "123456").getOrThrow()
+        val after = System.currentTimeMillis() / 1000
+        val sixtyDays = 60L * 24 * 3600
+
+        assertTrue(session.expiresAtEpochSeconds in (before + sixtyDays)..(after + sixtyDays))
+    }
+
+    @Test
     fun `regions читает цели, профили и лимит`() = runBlocking {
         server.enqueue(
             MockResponse().setBody(

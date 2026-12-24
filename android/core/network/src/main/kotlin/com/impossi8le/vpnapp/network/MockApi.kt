@@ -77,7 +77,7 @@ class MockApi(
             PollOutcome.Confirmed(
                 session = Session(
                     token = "mock-session-${sha256(secret).take(12)}",
-                    expiresAtEpochSeconds = nowSeconds() + 30L * 24 * 3600,
+                    expiresAtEpochSeconds = nowSeconds() + 60L * 24 * 3600,
                 ),
                 chatId = TEST_CHAT_ID,
             ),

@@ -154,17 +154,17 @@ class AppGraph(
     val preparer = ProfilePreparer(configApi, configManager, profileStore, metaStore)
 
     /**
-     * Восстановить сессию при запуске. `true` — токен жив, вход не нужен.
+     * Восстановить сессию при запуске. `true` — токен передан в ApiClient.
      *
-     * Истёкшую сессию чистим сразу: держать протухший токен — значит получить
-     * `401` на первом же запросе и разбираться с ним на экране вместо входа.
+     * Срок сессии скользит: сервер продлевает её на 60 дней от последней
+     * активности, поэтому сохранённый локально `expires_at` — только снимок
+     * на момент входа/ответа, а не приговор. Выбрасывать токен по локальной
+     * дате значило бы разлогинивать активного человека, чью сессию сервер уже
+     * продлил. Источник истины — сервер: если сессия действительно истекла или
+     * отозвана, первый же запрос получит 401 и штатный обработчик уведёт на вход.
      */
     fun restoreSession(): Boolean {
         val session = sessionStore.load() ?: return false
-        if (session.expiresAtEpochSeconds <= System.currentTimeMillis() / 1000) {
-            sessionStore.clear()
-            return false
-        }
         apiClient.sessionToken = session.token
         return true
     }

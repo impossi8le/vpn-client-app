@@ -232,7 +232,10 @@ class CabinetApi(
 
     private companion object {
         const val DEFAULT_BASE_URL = "https://utilio.cc"
-        const val DEFAULT_SESSION_SECONDS = 30L * 24 * 3600
+        // Запасной срок, только если сервер не прислал `expires_at`.
+        // Рабочий срок задаёт сервер: сейчас 60 дней от последней активности
+        // (скользящий срок продлевает сервер; это лишь запасной).
+        const val DEFAULT_SESSION_SECONDS = 60L * 24 * 3600
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
